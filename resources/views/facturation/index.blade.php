@@ -183,6 +183,9 @@ $payLabels = [
             <i class="fas fa-print"></i> Imprimer
         </button>
         @if(!$isStaff)
+        <button class="btn-outline-violet" data-bs-toggle="modal" data-bs-target="#modalSalesExport">
+            <i class="fas fa-file-excel"></i> Export Excel
+        </button>
         <button class="btn-violet" data-bs-toggle="modal" data-bs-target="#modalNewInvoice">
             <i class="fas fa-plus"></i> Nouvelle facture
         </button>
@@ -347,7 +350,18 @@ $payLabels = [
                     data-pay="{{ $invoice->sale->payment_method ?? '' }}"
                     onclick="showInvoice({{ $invoice->id }})">
                     <td>
-                        <span style="font-weight:700;color:var(--violet);">{{ $invoice->invoice_number }}</span>
+                        <span style="font-weight:700;color:var(--violet);{{ $invoice->status === 'cancelled' ? 'text-decoration:line-through;opacity:.6;' : '' }}">{{ $invoice->invoice_number }}</span>
+                        @if($invoice->status === 'cancelled')
+                            <div style="font-size:11px;margin-top:2px;">
+                                <span style="background:#FCEBEB;color:#A32D2D;padding:1px 7px;border-radius:99px;font-weight:700;">Annulée</span>
+                                @if($invoice->creditNote)
+                                    <a href="{{ route('credit-notes.pdf', $invoice->creditNote) }}" onclick="event.stopPropagation()"
+                                       style="color:#A32D2D;font-weight:600;margin-left:4px;" title="{{ $invoice->creditNote->reason }}">
+                                        {{ $invoice->creditNote->number }} <i class="fas fa-file-pdf"></i>
+                                    </a>
+                                @endif
+                            </div>
+                        @endif
                     </td>
                     <td style="color:#9e8fc0;">{{ \Carbon\Carbon::parse($invoice->issued_at)->format('d/m/Y H:i') }}</td>
                     <td>
@@ -374,11 +388,18 @@ $payLabels = [
                             <a href="{{ route('invoices.pdf', $invoice->id) }}" class="btn-icon" title="Imprimer PDF" target="_blank">
                                 <i class="fas fa-print"></i>
                             </a>
-                            @if(!$isStaff)
+                            @if(!$isStaff && $invoice->status !== 'cancelled')
+                            <button type="button" class="btn-icon" title="Annuler (facture d'avoir)"
+                                    style="color:#E24B4A;border-color:#fca5a5;"
+                                    onclick="openCancelInvoice({{ $invoice->id }}, @js($invoice->invoice_number), {{ (float) $invoice->total_amount }})">
+                                <i class="fas fa-ban"></i>
+                            </button>
+                            @endif
+                            @if(auth()->user()->role === 'admin')
                             <form action="{{ route('invoices.destroy', $invoice->id) }}" method="POST"
-                                  onsubmit="return confirm('Supprimer cette facture et la vente liée ?')">
+                                  onsubmit="return confirm('Supprimer DÉFINITIVEMENT cette facture et la vente liée ? (aucune trace ne sera conservée)')">
                                 @csrf @method('DELETE')
-                                <button type="submit" class="btn-icon" title="Supprimer" style="color:#E24B4A;border-color:#fca5a5;">
+                                <button type="submit" class="btn-icon" title="Supprimer définitivement (admin)" style="color:#E24B4A;border-color:#fca5a5;">
                                     <i class="fas fa-trash"></i>
                                 </button>
                             </form>
@@ -552,4 +573,102 @@ function showInvoice(id) {
 }
 </script>
 
+@if(!$isStaff)
+{{-- ══════════════════════ MODAL : Export Excel ventes / factures ══════════════════════ --}}
+<div class="modal fade" id="modalSalesExport" tabindex="-1">
+    <div class="modal-dialog modal-dialog-centered">
+        <div class="modal-content">
+            <div class="modal-header-violet d-flex align-items-center justify-content-between">
+                <h5 class="text-white fw-bold mb-0"><i class="fas fa-file-excel me-2"></i>Export ventes & factures</h5>
+                <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal"></button>
+            </div>
+            <form action="{{ route('sales.export') }}" method="GET">
+                <div class="modal-body p-4">
+                    <p style="font-size:13px;color:#5a4a7a;">
+                        Le fichier contient les ventes et factures de la période, le détail des articles,
+                        et les totaux par moyen de paiement et par vendeur.
+                    </p>
+                    <div class="d-flex gap-2 mb-3 flex-wrap">
+                        <button type="button" class="btn btn-sm btn-light" onclick="setExportRange(0)">Aujourd'hui</button>
+                        <button type="button" class="btn btn-sm btn-light" onclick="setExportRange(6)">7 jours</button>
+                        <button type="button" class="btn btn-sm btn-light" onclick="setExportRange('month')">Ce mois</button>
+                        <button type="button" class="btn btn-sm btn-light" onclick="setExportRange('lastmonth')">Mois dernier</button>
+                    </div>
+                    <div class="d-flex gap-3">
+                        <div class="flex-fill">
+                            <label class="form-label" style="font-size:12px;font-weight:600;">Du</label>
+                            <input type="date" name="start" id="exp-start" class="form-control" value="{{ now()->startOfMonth()->toDateString() }}" required>
+                        </div>
+                        <div class="flex-fill">
+                            <label class="form-label" style="font-size:12px;font-weight:600;">Au</label>
+                            <input type="date" name="end" id="exp-end" class="form-control" value="{{ now()->toDateString() }}" required>
+                        </div>
+                    </div>
+                </div>
+                <div class="modal-footer border-0 px-4 pb-4">
+                    <button type="button" class="btn btn-light rounded-3 px-4" data-bs-dismiss="modal">Annuler</button>
+                    <button type="submit" class="btn-violet px-4"><i class="fas fa-download me-1"></i> Télécharger</button>
+                </div>
+            </form>
+        </div>
+    </div>
+</div>
+<script>
+function setExportRange(r) {
+    const iso = d => new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+    const today = new Date();
+    let start = new Date(today), end = new Date(today);
+    if (r === 'month') start = new Date(today.getFullYear(), today.getMonth(), 1);
+    else if (r === 'lastmonth') { start = new Date(today.getFullYear(), today.getMonth() - 1, 1); end = new Date(today.getFullYear(), today.getMonth(), 0); }
+    else start.setDate(today.getDate() - r);
+    document.getElementById('exp-start').value = iso(start);
+    document.getElementById('exp-end').value   = iso(end);
+}
+</script>
+@endif
+@if(!$isStaff)
+{{-- ══════════════════════ MODAL : Annulation / facture d'avoir ══════════════════════ --}}
+<div class="modal fade" id="modalCancelInvoice" tabindex="-1">
+    <div class="modal-dialog modal-dialog-centered">
+        <div class="modal-content">
+            <div class="modal-header-violet d-flex align-items-center justify-content-between" style="background:#A32D2D;">
+                <h5 class="text-white fw-bold mb-0"><i class="fas fa-ban me-2"></i>Annuler la facture <span id="cancel-inv-number"></span></h5>
+                <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal"></button>
+            </div>
+            <form id="cancel-invoice-form" method="POST">
+                @csrf
+                <div class="modal-body p-4">
+                    <p style="font-size:13px;color:#5a4a7a;">
+                        Une <strong>facture d'avoir</strong> de <strong id="cancel-inv-amount"></strong> sera émise.
+                        La facture restera visible (barrée) mais ne comptera plus dans le chiffre d'affaires ni dans la caisse.
+                    </p>
+                    <label class="form-label" style="font-size:12px;font-weight:600;">Motif de l'annulation *</label>
+                    <textarea name="reason" class="form-control" rows="3" minlength="5" maxlength="500" required
+                              placeholder="Ex : erreur de saisie, client a annulé la commande, produit défectueux…"></textarea>
+                    <div class="form-check mt-3">
+                        <input class="form-check-input" type="checkbox" name="restock" value="1" id="cancel-restock" checked>
+                        <label class="form-check-label" for="cancel-restock" style="font-size:13px;">
+                            Remettre les articles et confections en stock
+                        </label>
+                    </div>
+                </div>
+                <div class="modal-footer border-0 px-4 pb-4">
+                    <button type="button" class="btn btn-light rounded-3 px-4" data-bs-dismiss="modal">Retour</button>
+                    <button type="submit" class="btn btn-danger rounded-3 px-4"><i class="fas fa-ban me-1"></i> Annuler et émettre l'avoir</button>
+                </div>
+            </form>
+        </div>
+    </div>
+</div>
+<script>
+function openCancelInvoice(id, number, amount) {
+    const form = document.getElementById('cancel-invoice-form');
+    form.action = @json(url('/factures')) + '/' + id + '/annuler';
+    form.reset();
+    document.getElementById('cancel-inv-number').textContent = number;
+    document.getElementById('cancel-inv-amount').textContent = amount.toLocaleString('fr-FR') + ' FCFA';
+    new bootstrap.Modal(document.getElementById('modalCancelInvoice')).show();
+}
+</script>
+@endif
 @endsection

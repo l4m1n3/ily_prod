@@ -5,6 +5,9 @@ namespace App\Http\Controllers;
 use Illuminate\Http\Request;
 use App\Models\Confection;
 use App\Models\Product;
+use App\Models\ConfectionProduction;
+use App\Models\StockMovement;
+use Illuminate\Support\Facades\DB;
 
 class ConfectionController extends Controller
 {
@@ -81,5 +84,80 @@ class ConfectionController extends Controller
         $confection->delete();
         activity_log('confection_deleted', "Confection supprimée : {$confection->name}");
         return back()->with('success', 'Confection supprimée.');
+    }
+
+    // ── Stock de confections : fabrication à l'avance / perte ────────────────
+    public function stock(Request $request, Confection $confection)
+    {
+        $user = auth()->user();
+        abort_if($confection->branch_id !== $user->branch_id, 403);
+
+        $data = $request->validate([
+            'action'   => 'required|in:produce,loss',
+            'quantity' => 'required|integer|min:1|max:1000',
+            'reason'   => 'nullable|string|max:255',
+        ]);
+        $qty = (int) $data['quantity'];
+
+        if ($data['action'] === 'loss') {
+            abort_if($user->role === 'staff', 403);
+            if ($qty > $confection->stock_quantity) {
+                return back()->with('error', "Seulement {$confection->stock_quantity} « {$confection->name} » en stock.");
+            }
+
+            DB::transaction(function () use ($confection, $qty, $data, $user) {
+                $confection->decrement('stock_quantity', $qty);
+                ConfectionProduction::create([
+                    'confection_id' => $confection->id,
+                    'branch_id'     => $confection->branch_id,
+                    'user_id'       => $user->id,
+                    'quantity'      => -$qty,
+                    'reason'        => 'Perte : ' . (($data['reason'] ?? null) ?: 'non précisée'),
+                ]);
+            });
+
+            activity_log('confection_loss', "Perte de {$qty} « {$confection->name} »");
+            return back()->with('success', "{$qty} « {$confection->name} » retirée(s) du stock.");
+        }
+
+        // Fabrication : on consomme les composants maintenant
+        $confection->load('products');
+        if ($confection->products->isEmpty()) {
+            return back()->with('error', "« {$confection->name} » n'a aucun composant : ajoutez-en avant de la fabriquer.");
+        }
+
+        $missing = $confection->products
+            ->filter(fn ($p) => $p->stock_quantity < $p->pivot->quantity * $qty)
+            ->map(fn ($p) => "{$p->name} (besoin " . ($p->pivot->quantity * $qty) . ", stock {$p->stock_quantity})");
+
+        if ($missing->isNotEmpty()) {
+            return back()->with('error', 'Stock insuffisant : ' . $missing->implode(', '));
+        }
+
+        DB::transaction(function () use ($confection, $qty, $data, $user) {
+            foreach ($confection->products as $component) {
+                $needed = $component->pivot->quantity * $qty;
+                $component->decrement('stock_quantity', $needed);
+                StockMovement::create([
+                    'product_id' => $component->id,
+                    'type'       => 'out',
+                    'quantity'   => $needed,
+                    'reason'     => "Fabrication de {$qty} « {$confection->name} »",
+                    'branch_id'  => $confection->branch_id,
+                ]);
+            }
+
+            $confection->increment('stock_quantity', $qty);
+            ConfectionProduction::create([
+                'confection_id' => $confection->id,
+                'branch_id'     => $confection->branch_id,
+                'user_id'       => $user->id,
+                'quantity'      => $qty,
+                'reason'        => ($data['reason'] ?? null) ?: 'Fabrication',
+            ]);
+        });
+
+        activity_log('confection_produced', "Fabrication de {$qty} « {$confection->name} »");
+        return back()->with('success', "{$qty} « {$confection->name} » fabriquée(s) et enregistrée(s) en stock.");
     }
 }

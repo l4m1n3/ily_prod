@@ -191,6 +191,11 @@
                 Retour
             </a>
 
+            <a href="{{ route('purchases.export-one', $order) }}" class="btn-outline-custom">
+                <i class="fas fa-file-excel me-1"></i>
+                Excel
+            </a>
+
             <button onclick="window.print()" class="btn-primary-custom">
                 <i class="fas fa-print me-1"></i>
                 Imprimer
@@ -330,6 +335,13 @@
                         <span>Date de réception</span>
                         <strong>
                             {{ $order->received_at?->format('d/m/Y H:i') ?? 'En attente' }}
+                        </strong>
+                    </div>
+
+                    <div class="info-line">
+                        <span>Moyen de paiement</span>
+                        <strong>
+                            {{ $order->payment_method ? \App\Support\PaymentMethod::label($order->payment_method) : '—' }}
                         </strong>
                     </div>
 

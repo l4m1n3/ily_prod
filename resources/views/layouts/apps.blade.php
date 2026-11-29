@@ -357,6 +357,12 @@
             </a>
         </li>
         <li class="nav-item">
+            <a href="{{ route('admin.regions') }}"
+               class="nav-link {{ request()->routeIs('admin.regions') ? 'active' : '' }}">
+                <i class="fas fa-map-location-dot"></i> Vue régions
+            </a>
+        </li>
+        <li class="nav-item">
             <a href="{{ route('admin.branches') }}"
                class="nav-link {{ request()->routeIs('admin.branches*') ? 'active' : '' }}">
                 <i class="fas fa-building"></i> Branches
@@ -433,6 +439,7 @@
 
         <li class="nav-section">Gestion</li>
 
+        @if(auth()->user()?->role !== 'staff')
         <li class="nav-item">
             <a href="{{ route('stock.index') }}"
                class="nav-link {{ request()->routeIs('stock.*') ? 'active' : '' }}">
@@ -442,12 +449,14 @@
                 @endif
             </a>
         </li>
+        @endif
         <li class="nav-item">
             <a href="{{ route('products.index') }}"
                class="nav-link {{ request()->routeIs('products.*') ? 'active' : '' }}">
                 <i class="fas fa-tag"></i> Produits & Services
             </a>
         </li>
+        @if(auth()->user()?->role !== 'staff')
         <li class="nav-item">
             <a href="{{ route('purchases.index') }}"
                class="nav-link {{ request()->routeIs('purchases.*') ? 'active' : '' }}">
@@ -457,6 +466,7 @@
                 @endif
             </a>
         </li>
+        @endif
         <li class="nav-item">
             <a href="{{ route('invoices.index') }}"
                class="nav-link {{ request()->routeIs('invoices.*') ? 'active' : '' }}">
@@ -607,5 +617,6 @@
 
 @stack('scripts')
 
+@include('partials.keep-scroll')
 </body>
 </html>

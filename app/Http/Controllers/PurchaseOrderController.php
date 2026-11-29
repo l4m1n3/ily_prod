@@ -13,6 +13,10 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Carbon\Carbon;
 use Illuminate\Validation\Rule;
+use App\Exports\PurchaseOrderExport;
+use App\Exports\PurchaseOrdersExport;
+use App\Support\PaymentMethod;
+use Maatwebsite\Excel\Facades\Excel;
 
 class PurchaseOrderController extends Controller
 {
@@ -72,6 +76,7 @@ class PurchaseOrderController extends Controller
                 ),
             ],
             'notes' => 'nullable|string',
+            'payment_method' => 'nullable|' . PaymentMethod::rule(),
 
             'items' => 'required|array|min:1',
 
@@ -95,6 +100,7 @@ class PurchaseOrderController extends Controller
                 'branch_id'    => auth()->user()->branch_id,
                 'status'       => 'pending',
                 'notes'        => $validated['notes'] ?? null,
+                'payment_method' => $validated['payment_method'] ?? null,
                 'ordered_at'   => now(),
                 'total_amount' => 0,
             ]);
@@ -215,89 +221,110 @@ public function receive(Request $request, PurchaseOrder $order)
     abort_if(!$order->isPending(), 403, 'Commande déjà traitée.');
 
     $validated = $request->validate([
+        'payment_method'            => 'required|' . PaymentMethod::rule(),
         'items'                     => 'required|array',
         'items.*.id'                => 'required|exists:purchase_order_items,id',
         'items.*.quantity_received' => 'required|integer|min:0',
+        'items.*.purchase_price'    => 'nullable|numeric|min:0',
+    ], [
+        'payment_method.required' => 'Précisez le moyen de paiement utilisé pour régler le fournisseur.',
     ]);
 
-    DB::transaction(function () use ($validated, $order) {
+    $paidAmount = 0;
 
-        foreach ($validated['items'] as $line) {
+    try {
+        DB::transaction(function () use ($validated, $order, &$paidAmount) {
 
-            $qty = (int) $line['quantity_received'];
+            foreach ($validated['items'] as $line) {
 
-            // ✅ FIX 1 : bon nom de modèle PurchaseOrderItem (sans 's')
-            $item = PurchaseOrderItems::with('product')
-                ->where('id', $line['id'])
-                ->where('purchase_order_id', $order->id)
-                ->firstOrFail();
+                $qty = (int) $line['quantity_received'];
 
-            if ($qty <= 0) continue;
+                $item = PurchaseOrderItems::with('product')
+                    ->where('id', $line['id'])
+                    ->where('purchase_order_id', $order->id)
+                    ->lockForUpdate()
+                    ->firstOrFail();
 
-            $remaining = $item->quantity_ordered - $item->quantity_received;
+                // Prix d'achat réellement facturé par le fournisseur (modifiable à la réception)
+                if (isset($line['purchase_price']) && $line['purchase_price'] !== '' && (float) $line['purchase_price'] !== (float) $item->purchase_price) {
+                    $item->update(['purchase_price' => $line['purchase_price']]);
+                }
 
-            if ($qty > $remaining) {
-                throw new \Exception("Quantité dépasse le restant pour item #{$item->id}");
+                if ($qty <= 0) continue;
+
+                $remaining = $item->quantity_ordered - $item->quantity_received;
+
+                if ($qty > $remaining) {
+                    throw new \RuntimeException("La quantité reçue pour « {$item->product?->name} » dépasse le restant à recevoir ({$remaining}).");
+                }
+
+                $product = $item->product;
+
+                if (!$product) {
+                    throw new \RuntimeException("Produit introuvable pour la ligne #{$item->id}.");
+                }
+
+                $item->increment('quantity_received', $qty);
+
+                $productUpdate = ['purchase_price' => $item->purchase_price];
+                if (!empty($item->selling_price) && $item->selling_price > 0) {
+                    $productUpdate['price'] = $item->selling_price;
+                }
+                $product->update($productUpdate);
+                $product->increment('stock_quantity', $qty);
+
+                StockMovement::create([
+                    'product_id' => $product->id,
+                    'type'       => 'in',
+                    'quantity'   => $qty,
+                    'reason'     => "Réception commande #{$order->id}",
+                    'branch_id'  => $order->branch_id,
+                ]);
+
+                // Seule la marchandise effectivement reçue est décaissée
+                $paidAmount += $qty * (float) $item->purchase_price;
             }
 
-            $product = $item->product;
-
-            if (!$product) {
-                throw new \Exception("Produit introuvable pour l'item #{$item->id}");
+            if ($paidAmount <= 0) {
+                throw new \RuntimeException('Aucune quantité reçue : rien à réceptionner.');
             }
 
-            $item->increment('quantity_received', $qty);
-
-            $product->increment('stock_quantity', $qty);
-
-            if (!empty($item->selling_price) && $item->selling_price > 0) {
-                $product->update(['price' => $item->selling_price]);
-            }
-
-            StockMovement::create([
-                'product_id' => $product->id,
-                'type'       => 'in',
-                'quantity'   => $qty,
-                'reason'     => "Réception commande #{$order->id}",
-                'branch_id'  => $order->branch_id,
+            // Dépense payée → déduite du solde du moyen de paiement choisi
+            // (caisse, Amana, Nita, Wave…) dans Finances & Rapports.
+            Expense::create([
+                'branch_id'      => $order->branch_id,
+                'user_id'        => auth()->id(),
+                'title'          => "Achat - Commande #{$order->id}" . ($order->supplier ? " ({$order->supplier->name})" : ''),
+                'amount'         => $paidAmount,
+                'type'           => 'commande',
+                'payment_method' => $validated['payment_method'],
+                'expense_date'   => now()->toDateString(),
+                'status'         => 'payé',
             ]);
-        }
 
-        // ✅ FIX 2 : modèle Expense avec champs adaptés (date au lieu de datetime, type et status requis)
-        Expense::create([
-            'branch_id'    => $order->branch_id,
-            'title'        => "Achat - Commande #{$order->id}",
-            'amount'       => $order->total_amount,
-            'type'         => 'commande',
-            'expense_date' => now()->toDateString(), // ✅ date (pas datetime) + bon nom de colonne
-            'status'       => 'payé',               // ✅ champ requis avec valeur métier correcte
-        ]);
+            $order->recalcTotal();
 
-        // ✅ FIX 3 : recalcul après tous les incréments (fraîcheur des données)
-        $order->refresh();
+            $totalOrdered  = $order->items()->sum('quantity_ordered');
+            $totalReceived = $order->items()->sum('quantity_received');
 
-        $totalOrdered  = $order->items()->sum('quantity_ordered');
-        $totalReceived = $order->items()->sum('quantity_received');
+            $order->update([
+                'status'         => $totalReceived >= $totalOrdered ? 'received' : 'pending',
+                'payment_method' => $validated['payment_method'],
+                'received_at'    => now(),
+            ]);
+        });
+    } catch (\RuntimeException $e) {
+        return back()->with('error', $e->getMessage());
+    }
 
-        // ✅ FIX 4 : statut 'partial' absent de l'enum migration ['pending','received','cancelled']
-        // → on n'utilise 'received' que si tout est reçu, sinon on laisse 'pending'
-        $newStatus = ($totalReceived >= $totalOrdered) ? 'received' : 'pending';
-
-        $order->update([
-            'status'      => $newStatus,
-            'received_at' => now(),
-        ]);
-    });
-
-    // ✅ FIX 5 : activity_log attend probablement un user_id — vérifier le helper
-    // Si c'est un helper global : activity_log(string $action, string $desc)
     activity_log(
         'purchase_order_received',
-        "Réception commande #{$order->id} — branche #{$order->branch_id}"
+        "Réception commande #{$order->id} — " . number_format($paidAmount, 0, ',', ' ') . ' FCFA payés en ' . PaymentMethod::label($validated['payment_method'])
     );
 
-    return back()->with('success', 'Commande réceptionnée avec succès.');
+    return back()->with('success', 'Commande réceptionnée : ' . number_format($paidAmount, 0, ',', ' ') . ' FCFA décaissés (' . PaymentMethod::label($validated['payment_method']) . ').');
 }
+
     // ═══════════════════════════════════════════════════════════════
     // ANNULATION
     // ═══════════════════════════════════════════════════════════════
@@ -339,5 +366,38 @@ public function receive(Request $request, PurchaseOrder $order)
         activity_log('purchase_order_items_viewed', "Items commande #{$order->id}");
 
         return response()->json($order->items);
+    }
+
+    // ═══════════════════════════════════════════════════════════════
+    // EXPORTS EXCEL
+    // ═══════════════════════════════════════════════════════════════
+    /** Liste des bons de commande (filtrable par période ?start=&end=) */
+    public function export(Request $request)
+    {
+        $request->validate([
+            'start' => 'nullable|date',
+            'end'   => 'nullable|date|after_or_equal:start',
+        ]);
+
+        $start = $request->filled('start') ? Carbon::parse($request->start)->startOfDay() : null;
+        $end   = $request->filled('end') ? Carbon::parse($request->end)->endOfDay() : null;
+
+        $suffix = $start ? $start->format('Ymd') . '_' . ($end ?? now())->format('Ymd') : now()->format('Ymd');
+
+        return Excel::download(
+            new PurchaseOrdersExport(auth()->user()->branch_id, $start, $end),
+            "bons_de_commande_{$suffix}.xlsx"
+        );
+    }
+
+    /** Un bon de commande au format Excel */
+    public function exportOne(PurchaseOrder $order)
+    {
+        abort_if($order->branch_id !== auth()->user()->branch_id, 403);
+
+        return Excel::download(
+            new PurchaseOrderExport($order),
+            'bon_de_commande_' . str_pad($order->id, 5, '0', STR_PAD_LEFT) . '.xlsx'
+        );
     }
 }

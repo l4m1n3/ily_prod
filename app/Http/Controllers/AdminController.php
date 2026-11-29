@@ -206,7 +206,7 @@ class AdminController extends Controller
     {
         $branchId = $request->branch_id;
 
-        $query = Invoice::with(['sale.user', 'branch'])
+        $query = Invoice::withCancelled()->with(['sale.user', 'branch', 'creditNote'])
             ->when($branchId, fn($q) => $q->where('branch_id', $branchId));
 
         if ($request->search) {
@@ -838,18 +838,65 @@ public function updateScheduleStatus(Request $request, ServiceSchedule $schedule
     return back()->with('success', 'Statut mis à jour.');
 }
 
- public function cancelInvoice(Invoice $invoice)
+    public function cancelInvoice(Request $request, Invoice $invoice, \App\Services\InvoiceCancellation $cancellation)
     {
-        if ($invoice->status === 'cancelled') {
-            return redirect()->back()->with('error', 'Cette facture est déjà annulée.');
+        $data = $request->validate([
+            'reason'  => 'required|string|min:5|max:500',
+            'restock' => 'nullable|boolean',
+        ], ['reason.required' => "Le motif d'annulation est obligatoire."]);
+
+        try {
+            $note = $cancellation->cancel($invoice, auth()->user(), $data['reason'], $request->boolean('restock'));
+        } catch (\RuntimeException $e) {
+            return redirect()->back()->with('error', $e->getMessage());
         }
 
-        if ($invoice) {
-            $invoice->update(['status' => 'cancelled']);
-            activity_log('invoice_cancelled', "Facture annulée : {$invoice->invoice_number}");
-            return redirect()->back()->with('success', 'Facture annulée avec succès.');
-        }
-        Log::error("Tentative d'annulation de facture échouée : facture introuvable (ID: {$invoice->id})");
-        return redirect()->back()->with('error', 'Seules les factures payées en espèces peuvent être annulées.');
+        return redirect()->back()->with('success', "Facture annulée. Avoir {$note->number} émis.");
+    }
+
+    // ═══════════════════════════════════════════════════════════════
+    //  VUE RÉGIONS : toutes les boutiques côte à côte
+    // ═══════════════════════════════════════════════════════════════
+    public function regions(\App\Services\CashBook $cashBook)
+    {
+        $today      = Carbon::today();
+        $monthStart = Carbon::now()->startOfMonth();
+
+        $rows = Branch::orderBy('name')->get()->map(function (Branch $b) use ($today, $monthStart, $cashBook) {
+            $sales    = fn () => Sale::where('branch_id', $b->id);
+            $products = Product::where('branch_id', $b->id)->get(['stock_quantity', 'alert_threshold', 'price', 'purchase_price']);
+
+            $monthRevenue  = (float) $sales()->where('sold_at', '>=', $monthStart)->sum('total_amount');
+            $monthExpenses = (float) Expense::where('branch_id', $b->id)->where('status', 'payé')
+                ->where('expense_date', '>=', $monthStart->toDateString())->sum('amount');
+
+            return [
+                'branch'          => $b,
+                'today_revenue'   => (float) $sales()->whereDate('sold_at', $today)->sum('total_amount'),
+                'today_count'     => $sales()->whereDate('sold_at', $today)->count(),
+                'month_revenue'   => $monthRevenue,
+                'month_count'     => $sales()->where('sold_at', '>=', $monthStart)->count(),
+                'month_expenses'  => $monthExpenses,
+                'month_profit'    => $monthRevenue - $monthExpenses,
+                'cash'            => $cashBook->available($b->id),
+                'by_method'       => $sales()->where('sold_at', '>=', $monthStart)
+                    ->selectRaw('payment_method, SUM(total_amount) as total')
+                    ->groupBy('payment_method')->pluck('total', 'payment_method'),
+                'stock_value'     => (float) $products->sum(fn ($p) => $p->stock_quantity * ($p->purchase_price ?? $p->price)),
+                'stock_alerts'    => $products->filter(fn ($p) => $p->stock_quantity <= $p->alert_threshold)->count(),
+                'confections'     => (int) \App\Models\Confection::where('branch_id', $b->id)->sum('stock_quantity'),
+                'pending_orders'  => PurchaseOrder::where('branch_id', $b->id)->where('status', 'pending')->count(),
+                'credit_notes'    => \App\Models\CreditNote::where('branch_id', $b->id)->where('created_at', '>=', $monthStart)->count(),
+                'staff_count'     => User::where('branch_id', $b->id)->count(),
+            ];
+        });
+
+        $totals = collect(['today_revenue', 'today_count', 'month_revenue', 'month_count', 'month_expenses',
+            'month_profit', 'cash', 'stock_value', 'stock_alerts', 'confections', 'pending_orders', 'credit_notes', 'staff_count'])
+            ->mapWithKeys(fn ($k) => [$k => $rows->sum($k)]);
+
+        activity_log('admin_regions_viewed', 'Consultation de la vue régions');
+
+        return view('admin.regions', compact('rows', 'totals'));
     }
 }

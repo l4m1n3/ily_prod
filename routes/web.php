@@ -30,6 +30,8 @@ Route::middleware(['auth'])->prefix('admin')->name('admin.')->group(function () 
     Route::get('logs', [LogController::class, 'index'])->name('logs');
     // Dashboard admin
     Route::get('/',               [AdminController::class, 'index'])->name('index');
+    // Vue régions : toutes les boutiques au même endroit
+    Route::get('regions',         [AdminController::class, 'regions'])->middleware('role:admin')->name('regions');
 
     // Branches
     Route::get('branches',                    [AdminController::class, 'branches'])->name('branches');
@@ -40,12 +42,12 @@ Route::middleware(['auth'])->prefix('admin')->name('admin.')->group(function () 
     Route::delete('branches/{branch}',        [AdminController::class, 'destroyBranch'])->name('branches.destroy');
 
     // Stock global
-    Route::get('stock',                       [AdminController::class, 'stock'])->name('stock');
+    Route::get('stock',                       [AdminController::class, 'stock'])->middleware('role:admin,manager')->name('stock');
 
     // Facturation globale
     Route::get('invoices',                    [AdminController::class, 'invoices'])->name('invoices');
-    Route::delete('invoices/{invoice}',             [AdminController::class, 'destroyInvoices'])->name('invoices.destroy');
-     Route::post('invoices/{invoice}/cancel',             [AdminController::class, 'cancelInvoice'])->name('invoices.cancel');
+    Route::delete('invoices/{invoice}',             [AdminController::class, 'destroyInvoices'])->middleware('role:admin')->name('invoices.destroy');
+    Route::post('invoices/{invoice}/cancel',        [AdminController::class, 'cancelInvoice'])->middleware('role:admin,manager')->name('invoices.cancel');
     // Finances & Rapports
     Route::get('finances',                    [AdminController::class, 'finances'])->name('finances');
     Route::get('finances/pdf',                    [AdminController::class, 'exportPdf'])->name('finances.pdf');
@@ -83,25 +85,26 @@ Route::middleware(['auth'])->prefix('admin')->name('admin.')->group(function () 
     )->name('service-schedules.print-single');
 });
 
-Route::get('/', function () {
-    return view('auth.login');
-});
+// Landing page publique (présentation Ilyken Services + contact WhatsApp)
+Route::view('/', 'landing')->name('home');
 
 Route::get('/dashboard', [DashboardController::class, 'index'])->middleware(['auth', 'verified'])->name('dashboard');
 Route::get('/pos', [SaleController::class, 'index'])->name('sales.index');
 Route::post('/pos', [SaleController::class, 'store'])->name('sales.store');
-Route::get('/stock', [StockMovementController::class, 'index'])->name('stock.index');
 // ── Point de Vente ──────────────────────────────────────────────────────
 Route::prefix('ventes')->name('sales.')->group(function () {
     Route::get('/',           [SaleController::class, 'index'])->name('index');
     Route::post('/store',     [SaleController::class, 'store'])->name('store');
     Route::get('/historique', [SaleController::class, 'history'])->name('history');
+    Route::get('/export',     [SaleController::class, 'export'])->middleware(['auth', 'role:admin,manager'])->name('export');
     Route::get('/{sale}',     [SaleController::class, 'show'])->name('show');
 });
 
 // ── Gestion du Stock ────────────────────────────────────────────────────
-Route::prefix('stock')->name('stock.')->group(function () {
+// Réservé aux admins et managers : le staff ne consulte plus le stock
+Route::prefix('stock')->name('stock.')->middleware(['auth', 'role:admin,manager'])->group(function () {
     Route::get('/',             [StockMovementController::class, 'index'])->name('index');
+    Route::get('/export',       [StockMovementController::class, 'export'])->name('export');
     Route::get('/mouvements',   [StockMovementController::class, 'movements'])->name('movements');
     Route::post('/mouvement',   [StockMovementController::class, 'storeMovement'])->name('movement.store');
 });
@@ -110,7 +113,12 @@ Route::prefix('stock')->name('stock.')->group(function () {
 Route::prefix('factures')->name('invoices.')->group(function () {
     Route::get('/',         [InvoiceController::class, 'index'])->name('index');
     Route::get('/{invoice}/pdf', [InvoiceController::class, 'pdf'])->name('pdf');
+    // Manager / admin : annulation avec facture d'avoir (plus de suppression)
+    Route::post('/{invoice}/annuler', [InvoiceController::class, 'cancel'])
+        ->middleware(['auth', 'role:admin,manager'])->name('cancel');
 });
+Route::get('/avoirs/{creditNote}/pdf', [InvoiceController::class, 'creditNotePdf'])
+    ->middleware(['auth', 'role:admin,manager'])->name('credit-notes.pdf');
 
 // ── Produits ─────────────────────────────────────────────────────────────
 Route::prefix('produits')->name('products.')->group(function () {
@@ -146,25 +154,32 @@ Route::prefix('finances')->name('expenses.')->group(function () {
 Route::post('/confections',            [ConfectionController::class, 'store'])->name('confections.store');
 Route::put('/confections/{confection}', [ConfectionController::class, 'update'])->name('confections.update');
 Route::delete('/confections/{confection}', [ConfectionController::class, 'destroy'])->name('confections.destroy');
+Route::post('/confections/{confection}/stock', [ConfectionController::class, 'stock'])->middleware('auth')->name('confections.stock');
 // Fournisseurs
 // Route::resource('fournisseurs', SupplierController::class)->except(['show', 'edit', 'create']);
 Route::resource('fournisseurs', SupplierController::class)
     ->parameters(['fournisseurs' => 'supplier']);
-// Bons de commande / réapprovisionnement
-// web.php — ordre important
-Route::get('/reapprovisionnement',                        [PurchaseOrderController::class, 'index'])->name('purchases.index');
-Route::post('/reapprovisionnement',                       [PurchaseOrderController::class, 'store'])->name('purchases.store');
-Route::get('/reapprovisionnement/{order}/items',          [PurchaseOrderController::class, 'getItems'])->name('purchases.items');   // ← avant show
-Route::get('/reapprovisionnement/{order}',                [PurchaseOrderController::class, 'show'])->name('purchases.show');
-Route::post('/reapprovisionnement/{order}/recevoir',      [PurchaseOrderController::class, 'receive'])->name('purchases.receive');
-Route::post('/reapprovisionnement/{order}/annuler',       [PurchaseOrderController::class, 'cancel'])->name('purchases.cancel');
+// Bons de commande / réapprovisionnement — réservé admin & manager (pas le staff)
+// ordre important : export et items avant {order}
+Route::middleware(['auth', 'role:admin,manager'])->group(function () {
+    Route::get('/reapprovisionnement',                        [PurchaseOrderController::class, 'index'])->name('purchases.index');
+    Route::post('/reapprovisionnement',                       [PurchaseOrderController::class, 'store'])->name('purchases.store');
+    Route::get('/reapprovisionnement/export',                 [PurchaseOrderController::class, 'export'])->name('purchases.export');          // ← avant {order}
+    Route::get('/reapprovisionnement/{order}/excel',          [PurchaseOrderController::class, 'exportOne'])->name('purchases.export-one');
+    Route::get('/reapprovisionnement/{order}/items',          [PurchaseOrderController::class, 'getItems'])->name('purchases.items');   // ← avant show
+    Route::get('/reapprovisionnement/{order}',                [PurchaseOrderController::class, 'show'])->name('purchases.show');
+    Route::post('/reapprovisionnement/{order}/recevoir',      [PurchaseOrderController::class, 'receive'])->name('purchases.receive');
+    Route::post('/reapprovisionnement/{order}/annuler',       [PurchaseOrderController::class, 'cancel'])->name('purchases.cancel');
+});
 
 Route::middleware('auth')->group(function () {
     Route::get('/profile', [ProfileController::class, 'edit'])->name('profile.edit');
     Route::patch('/profile', [ProfileController::class, 'update'])->name('profile.update');
     Route::delete('/profile', [ProfileController::class, 'destroy'])->name('profile.destroy');
 });
- Route::delete('invoices/{invoice}',             [AdminController::class, 'destroyInvoices'])->name('invoices.destroy');
+// Suppression définitive : admin uniquement (le manager annule avec un avoir)
+Route::delete('invoices/{invoice}', [AdminController::class, 'destroyInvoices'])
+    ->middleware(['auth', 'role:admin'])->name('invoices.destroy');
 Route::middleware(['auth'])->group(function () {
  
     // CRUD principal

@@ -169,7 +169,8 @@
         </div>
     </div>
     @endif
-    {{-- Commandes en attente --}}
+    {{-- Commandes en attente (masqué pour le staff) --}}
+    @if(!$isStaff)
     <div class="col-6 col-md-3">
         <div class="kpi-card">
             <div class="kpi-icon" style="background:#fff8e1;color:#8a6200;">
@@ -184,6 +185,7 @@
             @endif
         </div>
     </div>
+    @endif
 
     {{-- Articles en alerte --}}
     <div class="col-6 col-md-3">
@@ -195,7 +197,7 @@
                 {{ $criticalProducts->count() }}
             </div>
             <div class="kpi-label">Articles en alerte stock</div>
-            @if($criticalProducts->count() > 0)
+            @if($criticalProducts->count() > 0 && auth()->user()->role !== 'staff')
                 <a href="{{ route('stock.index') }}" style="font-size:12px;color:#a32d2d;font-weight:600;text-decoration:none;margin-top:6px;display:inline-block;">
                     Voir le stock →
                 </a>

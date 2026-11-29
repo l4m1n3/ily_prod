@@ -145,4 +145,15 @@ class StockMovementController extends Controller
 
         return back()->with('success', 'Mouvement de stock enregistré avec succès.');
     }
+
+    // ── Export Excel de l'état du stock ──────────────────────────────────────
+    public function export()
+    {
+        activity_log('stock_export', 'Export Excel du stock');
+
+        return \Maatwebsite\Excel\Facades\Excel::download(
+            new \App\Exports\StockExport(auth()->user()->branch_id),
+            'stock_' . now()->format('Ymd_His') . '.xlsx'
+        );
+    }
 }

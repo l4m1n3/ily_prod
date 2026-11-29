@@ -97,7 +97,8 @@ class SaleController extends Controller
             'name'        => $c->name,
             'type'        => 'confection',
             'price'       => (float) $c->total_price,
-            'stock'       => (int) ($c->products->min('stock_quantity') ?? 0),
+            'stock'       => (int) $c->stock_quantity + $c->makeableFromComponents(),
+            'ready'       => (int) $c->stock_quantity,
             'dbId'        => $c->id,
             'composition' => $c->products->map(fn($p) => [
                 'name' => $p->name,
@@ -136,15 +137,28 @@ class SaleController extends Controller
     {
         try {
             $request->validate([
-                'payment_method'  => 'required|in:cash,amana,nita,western_union,moneygram,wave',
+                'payment_method'  => 'required|' . \App\Support\PaymentMethod::rule(),
                 'cart_data'       => 'required|json',
-                'is_anonymous'    => 'nullable|boolean',
-                'client_id'       => 'nullable|exists:clients,id',
-                'client_name'     => 'nullable|string|max:255',
-                'client_phone'    => 'nullable|string|max:30',
+                // Client obligatoire : existant (client_id) ou nouveau (nom + téléphone)
+                'client_id'       => 'nullable|required_without:client_name|exists:clients,id',
+                'client_name'     => 'nullable|required_without:client_id|string|max:255',
+                'client_phone'    => 'nullable|required_without:client_id|string|min:8|max:30',
                 'discount_type'   => 'nullable|in:percentage,fixed',
                 'discount_value'  => 'nullable|numeric|min:0',
+            ], [
+                'client_id.required_without'    => 'Le client est obligatoire pour enregistrer une vente.',
+                'client_name.required_without'  => 'Le nom du client est obligatoire.',
+                'client_phone.required_without' => 'Le téléphone du client est obligatoire.',
+                'client_phone.min'              => 'Le numéro de téléphone du client est trop court.',
             ]);
+
+            // Un client existant sans numéro doit en recevoir un
+            if ($request->filled('client_id')) {
+                $existing = Client::find($request->client_id);
+                if ($existing && blank($existing->phone) && blank($request->client_phone)) {
+                    return back()->with('error', "Le client {$existing->name} n'a pas de téléphone : saisissez-le pour valider la vente.");
+                }
+            }
 
             $cartData = json_decode($request->cart_data, true);
 
@@ -157,24 +171,22 @@ class SaleController extends Controller
             DB::transaction(function () use ($request, $cartData, &$sale) {
 
                 // ── 1. Résolution du client ───────────────────────────────────
-                $clientId   = null;
-                $isAnon     = $request->boolean('is_anonymous');
-                $branchId   = auth()->user()->branch_id;
+                $branchId = auth()->user()->branch_id;
 
-                if (!$isAnon) {
-                    if ($request->filled('client_id')) {
-                        // Client existant sélectionné dans l'autocomplete
-                        $clientId = (int) $request->client_id;
-                    } elseif ($request->filled('client_name')) {
-                        // Nouveau client saisi en inline — on le crée
-                        $newClient = Client::create([
-                            'name'      => $request->client_name,
-                            'phone'     => $request->client_phone ?: null,
-                            'branch_id' => $branchId,
-                        ]);
-                        $clientId = $newClient->id;
+                if ($request->filled('client_id')) {
+                    // Client existant sélectionné dans l'autocomplete
+                    $clientId = (int) $request->client_id;
+                    if ($request->filled('client_phone')) {
+                        Client::whereKey($clientId)->whereNull('phone')->update(['phone' => $request->client_phone]);
+                        Client::whereKey($clientId)->where('phone', '')->update(['phone' => $request->client_phone]);
                     }
-                    // Si ni client_id ni client_name → vente sans client (mode 'none')
+                } else {
+                    // Nouveau client saisi en inline — on le crée
+                    $clientId = Client::create([
+                        'name'      => $request->client_name,
+                        'phone'     => $request->client_phone,
+                        'branch_id' => $branchId,
+                    ])->id;
                 }
 
                 // ── 2. Calcul du sous-total et de la remise ────────────────────
@@ -261,10 +273,25 @@ class SaleController extends Controller
                             'total_price'   => $line['total'],
                         ]);
 
-                        $confection = Confection::with('products')->findOrFail($line['db_id']);
+                        $confection = Confection::with('products')->lockForUpdate()->findOrFail($line['db_id']);
 
-                        foreach ($confection->products as $component) {
-                            $needed = $component->pivot->quantity * $line['qty'];
+                        // 1. On vend d'abord les confections déjà fabriquées (stock prêt)…
+                        $fromStock = min((int) $line['qty'], max(0, (int) $confection->stock_quantity));
+                        if ($fromStock > 0) {
+                            $confection->decrement('stock_quantity', $fromStock);
+                            \App\Models\ConfectionProduction::create([
+                                'confection_id' => $confection->id,
+                                'branch_id'     => $branchId,
+                                'user_id'       => auth()->id(),
+                                'quantity'      => -$fromStock,
+                                'reason'        => "Vente #{$sale->id}",
+                            ]);
+                        }
+
+                        // 2. …le reste est fabriqué à la demande avec les composants
+                        $toMake = (int) $line['qty'] - $fromStock;
+                        foreach ($toMake > 0 ? $confection->products : [] as $component) {
+                            $needed = $component->pivot->quantity * $toMake;
                             $component->decrement('stock_quantity', $needed);
 
                             StockMovement::create([
@@ -308,6 +335,8 @@ class SaleController extends Controller
             activity_log('sale_created', "Vente #{$sale->id} créée ({$clientLabel}{$discountLabel})");
 
             return redirect()->back()->with('success', 'Vente enregistrée et facture générée avec succès.');
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            throw $e; // messages de validation affichés tels quels
         } catch (\Throwable $th) {
             FacadesLog::error('Erreur lors de la création de la vente : ' . $th->getMessage(), [
                 'stack' => $th->getTraceAsString(),
@@ -346,5 +375,24 @@ class SaleController extends Controller
         activity_log('sale_show', "Consultation vente #{$sale->id}");
 
         return view('sales.show', compact('sale'));
+    }
+
+    // ── Export Excel des ventes / factures sur une période ───────────────────
+    public function export(Request $request)
+    {
+        $request->validate([
+            'start' => 'required|date',
+            'end'   => 'required|date|after_or_equal:start',
+        ]);
+
+        $start = \Carbon\Carbon::parse($request->start)->startOfDay();
+        $end   = \Carbon\Carbon::parse($request->end)->endOfDay();
+
+        activity_log('sales_export', "Export Excel des ventes du {$start->format('d/m/Y')} au {$end->format('d/m/Y')}");
+
+        return \Maatwebsite\Excel\Facades\Excel::download(
+            new \App\Exports\SalesExport(auth()->user()->branch_id, $start, $end),
+            'ventes_' . $start->format('Ymd') . '_' . $end->format('Ymd') . '.xlsx'
+        );
     }
 }

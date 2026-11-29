@@ -17,6 +17,8 @@ use Maatwebsite\Excel\Facades\Excel;
 use App\Exports\FinanceExport;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Log;
+use App\Support\PaymentMethod;
+use App\Services\CashBook;
 
 class ExpenseController extends Controller
 {
@@ -234,6 +236,7 @@ class ExpenseController extends Controller
                     'livraison' => 'Livraison',
                     'materiel'  => 'Matériel',
                     'salaire'   => 'Salaires',
+                    'commande'  => 'Réapprovisionnement',
                     default     => 'Autre',
                 })->toArray(),
             'values' => $expensesByType->pluck('total')->map(fn($v) => (float) $v)->toArray(),
@@ -246,17 +249,9 @@ class ExpenseController extends Controller
             ->select('payment_method', DB::raw('SUM(total_amount) as total'))
             ->groupBy('payment_method')
             ->get();
-        $payLabels = [
-            'cash' => 'Espèces',
-            'amana' => 'Amana',
-            'nita' => 'Nita',
-            'western_union' => 'Western Union',
-            'moneygram' => 'MoneyGram',
-            'wave' => 'Wave'
-        ];
         $paymentData = [
             'labels' => $paymentMethods->pluck('payment_method')
-                ->map(fn($m) => $payLabels[$m] ?? $m)->toArray(),
+                ->map(fn($m) => PaymentMethod::label($m))->toArray(),
             'values' => $paymentMethods->pluck('total')->map(fn($v) => (float) $v)->toArray(),
         ];
 
@@ -307,14 +302,13 @@ class ExpenseController extends Controller
         // montant/payment_method a posteriori, géré par invalidation
         // ciblée dans updateExpense()/destroyExpense() (voir plus bas).
         // ─────────────────────────────────────────────────────────────────
-        $todayOpeningCash = $this->getTodayCashOpeningBalance($branchId);
-        $todayCashMovements = $this->cashMovementsBetween(
-            $branchId,
-            Carbon::today()->toDateString(),
-            Carbon::today()->toDateString()
-        );
+        $cashBook      = app(CashBook::class);
+        $cashAvailable = $cashBook->available($branchId);
 
-        $cashAvailable = max(0, $todayOpeningCash + $todayCashMovements);
+        // Caisse jour par jour (hors vue "Aujourd'hui", limitée à 92 jours)
+        $cashDaily = ($period !== 'day' && !$isStaff && $start->diffInDays(min($end, Carbon::now())) <= 92)
+            ? $cashBook->daily($branchId, $start->copy(), $end->copy())
+            : [];
 
         $cashBalance = [
             'entrees' => $totalRevenueEspece,
@@ -324,49 +318,41 @@ class ExpenseController extends Controller
             'alerte' => $cashAvailable < 50000,
         ];
 
-        // Solde AMANA
-        $amanaSales = Sale::where('payment_method', 'amana')
-            ->whereBetween('sold_at', [$start, $end])
-            ->where('branch_id', $branchId)
-            ->sum('total_amount');
+        // ── Soldes des autres moyens de paiement (période) ─────────────────
+        // encaissements (ventes) + transferts entrants − transferts sortants
+        // − dépenses payées avec ce moyen (dont les réapprovisionnements).
+        $methodBalances = [];
+        foreach (PaymentMethod::keys() as $method) {
+            if ($method === 'cash') {
+                continue;
+            }
+            $in = Sale::where('payment_method', $method)
+                ->whereBetween('sold_at', [$start, $end])
+                ->where('branch_id', $branchId)
+                ->sum('total_amount');
+            $transfersIn = CashTransfer::where('to_method', $method)
+                ->where('branch_id', $branchId)
+                ->whereBetween('created_at', [$start, $end])
+                ->sum('amount');
+            $transfersOut = CashTransfer::where('from_method', $method)
+                ->where('branch_id', $branchId)
+                ->whereBetween('created_at', [$start, $end])
+                ->sum('amount');
+            $paidOut = Expense::where('payment_method', $method)
+                ->where('status', 'payé')
+                ->where('branch_id', $branchId)
+                ->whereBetween('expense_date', [$start->toDateString(), $end->toDateString()])
+                ->sum('amount');
 
-        $amanaTransferredIn = CashTransfer::where('to_method', 'amana')
-            ->where('branch_id', $branchId)
-            ->whereBetween('created_at', [$start, $end])
-            ->sum('amount');
-
-        $amanaTransferredOut = CashTransfer::where('from_method', 'amana')
-            ->where('branch_id', $branchId)
-            ->whereBetween('created_at', [$start, $end])
-            ->sum('amount');
-
-        $amanaBalance = (
-            $amanaSales
-            + $amanaTransferredIn
-            - $amanaTransferredOut
-        );
-
-        // Solde NITA
-        $nitaSales = Sale::where('payment_method', 'nita')
-            ->whereBetween('sold_at', [$start, $end])
-            ->where('branch_id', $branchId)
-            ->sum('total_amount');
-
-        $nitaTransferredIn = CashTransfer::where('to_method', 'nita')
-            ->where('branch_id', $branchId)
-            ->whereBetween('created_at', [$start, $end])
-            ->sum('amount');
-
-        $nitaTransferredOut = CashTransfer::where('from_method', 'nita')
-            ->where('branch_id', $branchId)
-            ->whereBetween('created_at', [$start, $end])
-            ->sum('amount');
-
-        $nitaBalance = (
-            $nitaSales
-            + $nitaTransferredIn
-            - $nitaTransferredOut
-        );
+            $methodBalances[$method] = [
+                'label'   => PaymentMethod::label($method),
+                'entrees' => (float) $in + (float) $transfersIn,
+                'sorties' => (float) $paidOut + (float) $transfersOut,
+                'solde'   => (float) $in + (float) $transfersIn - (float) $transfersOut - (float) $paidOut,
+            ];
+        }
+        $amanaBalance = $methodBalances['amana']['solde'];
+        $nitaBalance  = $methodBalances['nita']['solde'];
 
         // ── Liste dépenses paginée ────────────────────────────────────────────
         $expenseListStart = $isStaff
@@ -444,6 +430,8 @@ class ExpenseController extends Controller
             'totalPaidcaisse',
             'amanaBalance',
             'nitaBalance',
+            'methodBalances',
+            'cashDaily',
             'startDate',
             'endDate',
             'depenseVeille'
@@ -458,7 +446,7 @@ class ExpenseController extends Controller
             'amount'       => 'required|numeric|min:0',
             'type'         => 'required|in:livraison,materiel,salaire,autre,commande',
             'expense_date' => 'required|date',
-            'payment_method' => 'required|in:cash,amana,nita,western_union,moneygram,wave',
+            'payment_method' => 'required|' . PaymentMethod::rule(),
             'status'       => 'required|in:payé,non payé',
         ]);
         $branchId = auth()->user()->branch_id;
@@ -492,10 +480,10 @@ class ExpenseController extends Controller
         $request->validate([
             'title'        => 'required|string|max:255',
             'amount'       => 'required|numeric|min:0',
-            'type'         => 'required|in:livraison,materiel,salaire,autre',
+            'type'         => 'required|in:livraison,materiel,salaire,autre,commande',
             'status'       => 'required|in:payé,non payé',
             'expense_date' => 'nullable|date',
-            'payment_method' => 'required|in:cash,amana,nita,western_union,moneygram,wave',
+            'payment_method' => 'required|' . PaymentMethod::rule(),
         ]);
 
         $previousStatus = $expense->status;
@@ -710,6 +698,7 @@ class ExpenseController extends Controller
                     'livraison' => 'Livraison',
                     'materiel'  => 'Matériel',
                     'salaire'   => 'Salaires',
+                    'commande'  => 'Réapprovisionnement',
                     default     => 'Autre',
                 })->toArray(),
             'values' => $expensesByType->pluck('total')->map(fn($v) => (float) $v)->toArray(),
@@ -721,10 +710,9 @@ class ExpenseController extends Controller
             ->groupBy('payment_method')
             ->get();
 
-        $payLabels = ['cash' => 'Espèces', 'amana' => 'Amana', 'nita' => 'Nita', 'western_union' => 'Western Union', 'moneygram' => 'MoneyGram', 'wave' => 'Wave'];
         $paymentData = [
             'labels' => $paymentMethods->pluck('payment_method')
-                ->map(fn($m) => $payLabels[$m] ?? $m)->toArray(),
+                ->map(fn($m) => PaymentMethod::label($m))->toArray(),
             'values' => $paymentMethods->pluck('total')->map(fn($v) => (float) $v)->toArray(),
         ];
 
@@ -754,11 +742,25 @@ class ExpenseController extends Controller
             ->take(4)
             ->get();
 
-        $expenses = Expense::whereBetween('expense_date', [$start->toDateString(), $end->toDateString()])
+        $expenses = Expense::with('user')
+            ->whereBetween('expense_date', [$start->toDateString(), $end->toDateString()])
             ->where('branch_id', $branchId)
             ->orderByDesc('expense_date')
-            ->paginate(10)
-            ->appends(['period' => $period]);
+            ->get();
+
+        // Encaissements / décaissements par moyen de paiement
+        $salesByMethod = $paymentMethods->pluck('total', 'payment_method');
+        $expensesByMethod = Expense::whereBetween('expense_date', [$start->toDateString(), $end->toDateString()])
+            ->where('branch_id', $branchId)
+            ->where('status', 'payé')
+            ->select('payment_method', DB::raw('SUM(amount) as total'))
+            ->groupBy('payment_method')
+            ->pluck('total', 'payment_method');
+        $paymentBreakdown = collect(PaymentMethod::keys())->map(fn($m) => [
+            'label' => PaymentMethod::label($m),
+            'in'    => (float) ($salesByMethod[$m] ?? 0),
+            'out'   => (float) ($expensesByMethod[$m] ?? 0),
+        ])->all();
 
         $data = [
             'period'        => $request->get('period', 'month'),
@@ -773,6 +775,10 @@ class ExpenseController extends Controller
             'chartExpenses' => $chartExpenses,
             'expenses'      => $expenses,
             'paymentData'   => $paymentData,
+            'paymentBreakdown' => $paymentBreakdown,
+            'cashDaily'     => $start->diffInDays(min($end, Carbon::now())) <= 366
+                ? app(CashBook::class)->daily($branchId, $start->copy(), $end->copy())
+                : [],
         ];
 
         return Excel::download(
@@ -785,8 +791,8 @@ class ExpenseController extends Controller
     {
         try {
             $request->validate([
-                'from_method' => 'required|in:cash,amana,nita',
-                'to_method'   => 'required|in:cash,amana,nita',
+                'from_method' => 'required|' . PaymentMethod::rule(),
+                'to_method'   => 'required|' . PaymentMethod::rule(),
                 'amount'      => 'required|numeric|min:1',
                 'note'        => 'nullable|string|max:500',
             ]);
@@ -824,49 +830,6 @@ class ExpenseController extends Controller
         }
     }
     /**
-     * Solde des mouvements cash entre deux dates (bornes en DATE, inclusives).
-     * $from = null signifie "depuis toujours".
-     */
-    private function cashMovementsBetween(int $branchId, ?string $from, string $to): float
-    {
-        $revenue = Invoice::with('sale')
-            ->whereHas('sale', function ($q) use ($branchId, $from, $to) {
-                $q->where('branch_id', $branchId)
-                    ->where('payment_method', 'cash')
-                    ->whereDate('sold_at', '<=', $to);
-                if ($from) {
-                    $q->whereDate('sold_at', '>=', $from);
-                }
-            })
-            ->sum('total_amount');
-
-        // ✅ Ancré sur created_at (tampon immuable) : une dépense est
-        // déduite du solde à partir du jour où elle est réellement saisie
-        // dans le système, quelle que soit la date comptable choisie
-        // (expense_date). Simple, prévisible, jamais rétroactif.
-        $expenses = Expense::where('branch_id', $branchId)
-            ->where('payment_method', 'cash')
-            ->where('status', 'payé')
-            ->whereDate('created_at', '<=', $to)
-            ->when($from, fn($q) => $q->whereDate('created_at', '>=', $from))
-            ->sum('amount');
-
-        $transfersIn = CashTransfer::where('branch_id', $branchId)
-            ->where('to_method', 'cash')
-            ->whereDate('created_at', '<=', $to)
-            ->when($from, fn($q) => $q->whereDate('created_at', '>=', $from))
-            ->sum('amount');
-
-        $transfersOut = CashTransfer::where('branch_id', $branchId)
-            ->where('from_method', 'cash')
-            ->whereDate('created_at', '<=', $to)
-            ->when($from, fn($q) => $q->whereDate('created_at', '>=', $from))
-            ->sum('amount');
-
-        return $revenue + $transfersIn - $expenses - $transfersOut;
-    }
-
-    /**
      * Invalide (supprime) tous les snapshots CashRegister de la branche à
      * partir de $fromDate inclus. Volontairement PAS de recalcul immédiat
      * en cascade ici (coûteux et inutile) : getTodayCashOpeningBalance()
@@ -884,58 +847,5 @@ class ExpenseController extends Controller
         CashRegister::where('branch_id', $branchId)
             ->whereDate('register_date', '>=', $fromDate)
             ->delete();
-    }
-
-    /**
-     * Récupère (ou crée) le solde d'ouverture du jour pour la branche.
-     * Comble automatiquement les jours sans connexion / sans snapshot,
-     * ou dont le snapshot vient d'être invalidé par invalidateCashSnapshotsFrom().
-     */
-    private function getTodayCashOpeningBalance(int $branchId): float
-    {
-        $today = Carbon::today();
-
-        $register = \App\Models\CashRegister::where('branch_id', $branchId)
-            ->whereDate('register_date', $today->toDateString())
-            ->first();
-
-        if ($register) {
-            return (float) $register->opening_balance;
-        }
-
-        $lastRegister = \App\Models\CashRegister::where('branch_id', $branchId)
-            ->whereDate('register_date', '<', $today->toDateString())
-            ->orderByDesc('register_date')
-            ->first();
-
-        if ($lastRegister) {
-            $opening = (float) $lastRegister->opening_balance
-                + $this->cashMovementsBetween(
-                    $branchId,
-                    $lastRegister->register_date->toDateString(),
-                    $today->copy()->subDay()->toDateString()
-                );
-        } else {
-            $opening = $this->cashMovementsBetween(
-                $branchId,
-                null,
-                $today->copy()->subDay()->toDateString()
-            );
-        }
-        $opening = max(0, $opening);
-
-        try {
-            \App\Models\CashRegister::create([
-                'branch_id'       => $branchId,
-                'register_date'   => $today->toDateString(),
-                'opening_balance' => $opening,
-            ]);
-        } catch (\Illuminate\Database\QueryException $e) {
-            $opening = (float) \App\Models\CashRegister::where('branch_id', $branchId)
-                ->whereDate('register_date', $today->toDateString())
-                ->value('opening_balance');
-        }
-
-        return $opening;
     }
 }

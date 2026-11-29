@@ -333,21 +333,16 @@
         <div class="kpi-sub">FCFA en caisse</div>
     </div>
 
-    <div class="kpi-card violet">
+    @foreach($methodBalances as $mb)
+    <div class="kpi-card violet" title="Encaissé {{ number_format($mb['entrees'], 0, ',', ' ') }} · Décaissé {{ number_format($mb['sorties'], 0, ',', ' ') }}">
         <div class="kpi-icon" style="background:#EEEDFE;">
             <i class="fas fa-university" style="color:var(--violet);"></i>
         </div>
-        <div class="kpi-label">Solde Amana</div>
-        <div class="kpi-value">{{ number_format($amanaBalance, 0, ',', ' ') }}</div>
+        <div class="kpi-label">Solde {{ $mb['label'] }}</div>
+        <div class="kpi-value" style="{{ $mb['solde'] < 0 ? 'color:#A32D2D;' : '' }}">{{ number_format($mb['solde'], 0, ',', ' ') }}</div>
+        <div class="kpi-sub">− {{ number_format($mb['sorties'], 0, ',', ' ') }} décaissés</div>
     </div>
-
-    <div class="kpi-card violet">
-        <div class="kpi-icon" style="background:#EEEDFE;">
-            <i class="fas fa-university" style="color:var(--violet);"></i>
-        </div>
-        <div class="kpi-label">Solde Nita</div>
-        <div class="kpi-value">{{ number_format($nitaBalance, 0, ',', ' ') }}</div>
-    </div>
+    @endforeach
 
     <div class="kpi-card violet">
         <div class="kpi-icon" style="background:#EEEDFE;">
@@ -432,9 +427,9 @@
             </div>
         </div>
         @php
-            $catIcons  = ['livraison'=>'🚚','materiel'=>'🔧','salaire'=>'👤','autre'=>'📦'];
-            $catColors = ['livraison'=>'#7F77DD','materiel'=>'#EF9F27','salaire'=>'#639922','autre'=>'#9e8fc0'];
-            $catLabels = ['livraison'=>'Livraison','materiel'=>'Matériel','salaire'=>'Salaires','autre'=>'Autre'];
+            $catIcons  = ['livraison'=>'🚚','materiel'=>'🔧','salaire'=>'👤','autre'=>'📦','commande'=>'🛒'];
+            $catColors = ['livraison'=>'#7F77DD','materiel'=>'#EF9F27','salaire'=>'#639922','autre'=>'#9e8fc0','commande'=>'#D85A30'];
+            $catLabels = ['livraison'=>'Livraison','materiel'=>'Matériel','salaire'=>'Salaires','autre'=>'Autre','commande'=>'Réapprovisionnement'];
             $totalExp  = $expensesByType->sum('total');
         @endphp
         @foreach($expensesByType as $cat)
@@ -491,6 +486,7 @@
                         <th>Intitulé</th>
                         <th>Type</th>
                         <th>Montant</th>
+                        <th>Paiement</th>
                         <th>Date</th>
                         <th>Users</th>
                         <th>Statut</th>
@@ -510,6 +506,7 @@
                         <td style="font-weight:700;color:#E24B4A;">
                             - {{ number_format($exp->amount, 0, ',', ' ') }} FCFA
                         </td>
+                        <td style="font-size:12px;">{{ \App\Support\PaymentMethod::label($exp->payment_method) }}</td>
                         <td style="font-size:12px;color:#9e8fc0;">
                             {{ \Carbon\Carbon::parse($exp->expense_date)->format('d/m/Y') }}
                         </td>
@@ -535,7 +532,7 @@
                         </td>
                     </tr>
                     @empty
-                    <tr><td colspan="7" style="padding:40px;text-align:center;color:#b0a0d0;">
+                    <tr><td colspan="8" style="padding:40px;text-align:center;color:#b0a0d0;">
                         Aucune dépense enregistrée
                     </td></tr>
                     @endforelse
@@ -604,6 +601,64 @@
 
 </div>
 
+{{-- ── Caisse jour par jour ── --}}
+@if(!empty($cashDaily))
+@php
+    $fmtC = fn ($v) => number_format($v, 0, ',', ' ');
+    $sumC = fn ($k) => array_sum(array_column($cashDaily, $k));
+@endphp
+<div class="panel" style="margin-bottom:24px;">
+    <div class="panel-header">
+        <span class="panel-title">
+            <i class="fas fa-calendar-day me-2" style="color:var(--violet);"></i>
+            Caisse (espèces) jour par jour
+        </span>
+        <span style="font-size:12px;color:#9e8fc0;">
+            {{ $cashDaily[0]['date']->format('d/m/Y') }} → {{ end($cashDaily)['date']->format('d/m/Y') }}
+        </span>
+    </div>
+    <div style="overflow-x:auto;max-height:420px;">
+        <table class="exp-table">
+            <thead>
+                <tr>
+                    <th>Jour</th>
+                    <th style="text-align:right;">Ouverture</th>
+                    <th style="text-align:right;">Ventes espèces</th>
+                    <th style="text-align:right;">Dépenses espèces</th>
+                    <th style="text-align:right;">Transferts entrants</th>
+                    <th style="text-align:right;">Transferts sortants</th>
+                    <th style="text-align:right;">Clôture</th>
+                </tr>
+            </thead>
+            <tbody>
+                @foreach($cashDaily as $d)
+                <tr>
+                    <td style="font-weight:600;">{{ ucfirst($d['date']->translatedFormat('D d/m')) }}</td>
+                    <td style="text-align:right;color:#9e8fc0;">{{ $fmtC($d['opening']) }}</td>
+                    <td style="text-align:right;color:#3B6D11;">{{ $d['sales'] ? '+ ' . $fmtC($d['sales']) : '—' }}</td>
+                    <td style="text-align:right;color:#E24B4A;">{{ $d['expenses'] ? '− ' . $fmtC($d['expenses']) : '—' }}</td>
+                    <td style="text-align:right;">{{ $d['transfers_in'] ? '+ ' . $fmtC($d['transfers_in']) : '—' }}</td>
+                    <td style="text-align:right;">{{ $d['transfers_out'] ? '− ' . $fmtC($d['transfers_out']) : '—' }}</td>
+                    <td style="text-align:right;font-weight:700;{{ $d['closing'] < 0 ? 'color:#A32D2D;' : '' }}">{{ $fmtC($d['closing']) }}</td>
+                </tr>
+                @endforeach
+            </tbody>
+            <tfoot>
+                <tr style="font-weight:700;background:#f7f4ff;">
+                    <td style="padding:12px 16px;">Total période</td>
+                    <td style="text-align:right;padding:12px 16px;">{{ $fmtC($cashDaily[0]['opening']) }}</td>
+                    <td style="text-align:right;padding:12px 16px;color:#3B6D11;">+ {{ $fmtC($sumC('sales')) }}</td>
+                    <td style="text-align:right;padding:12px 16px;color:#E24B4A;">− {{ $fmtC($sumC('expenses')) }}</td>
+                    <td style="text-align:right;padding:12px 16px;">+ {{ $fmtC($sumC('transfers_in')) }}</td>
+                    <td style="text-align:right;padding:12px 16px;">− {{ $fmtC($sumC('transfers_out')) }}</td>
+                    <td style="text-align:right;padding:12px 16px;">{{ $fmtC(end($cashDaily)['closing']) }}</td>
+                </tr>
+            </tfoot>
+        </table>
+    </div>
+</div>
+@endif
+
 {{-- ── Historique des transferts ── --}}
 <div class="panel">
     <div class="panel-header">
@@ -627,9 +682,8 @@
             </thead>
             <tbody>
                 @php
-                    $methodLabels = [
-                        'cash' => '💵 Caisse', 'amana' => '🏦 Amana', 'nita' => '🏦 Nita',
-                    ];
+                    $methodLabels = collect(\App\Support\PaymentMethod::LABELS)
+                        ->map(fn ($l, $k) => $k === 'cash' ? '💵 Caisse' : '🏦 ' . $l)->all();
                 @endphp
                 @forelse($transfers as $t)
                 <tr>
@@ -712,12 +766,9 @@
                     <div class="form-group">
                             <label class="form-label-s">Methode de Paiement *</label>
                             <select class="form-control-s" name="payment_method" required>
-                                <option value="cash">Cash</option>
-                                <option value="amana">Amana</option>
-                                <option value="nita">Nita</option>
-                                <option value="western_union">Western Union</option>
-                                <option value="moneygram">MoneyGram</option>
-                                <option value="wave">Wave</option>
+@foreach(\App\Support\PaymentMethod::LABELS as $value => $label)
+                                <option value="{{ $value }}">{{ $label }}</option>
+                                @endforeach
                             </select>
                     </div>
                 </div>
@@ -768,6 +819,7 @@
                                 <option value="materiel">🔧 Matériel</option>
                                 <option value="salaire">👤 Salaire</option>
                                 <option value="autre">📦 Autre</option>
+                                <option value="commande">🛒 Réapprovisionnement</option>
                             </select>
                         </div>
                     </div>
@@ -787,12 +839,9 @@
                     <div class="form-group">
                         <label class="form-label-s">Paiement Method</label>
                         <select class="form-control-s" name="payment_method" id="edit-payment-method" required>
-                            <option value="cash">Cash</option>
-                            <option value="amana">Amana</option>
-                            <option value="nita">Nita</option>
-                            <option value="western_union">Western Union</option>
-                            <option value="moneygram">MoneyGram</option>
-                            <option value="wave">Wave</option>
+@foreach(\App\Support\PaymentMethod::LABELS as $value => $label)
+                                <option value="{{ $value }}">{{ $label }}</option>
+                                @endforeach
                         </select>
                     </div>
                 </div>
@@ -866,7 +915,7 @@
                                required>
                     </div>
 
-                    {{-- Source / destination — limité à l'enum réel (cash, amana, nita) --}}
+                    {{-- Source / destination : tous les moyens de paiement --}}
                     <div class="form-row">
 
                         <div class="form-group">
@@ -876,9 +925,9 @@
                                     class="form-control-s"
                                     required>
                                 <option value="">Choisir</option>
-                                <option value="cash">💵 Caisse</option>
-                                <option value="amana">🏦 Amana</option>
-                                <option value="nita">🏦 Nita</option>
+                                @foreach(\App\Support\PaymentMethod::LABELS as $value => $label)
+                                <option value="{{ $value }}">{{ $value === 'cash' ? '💵 Caisse' : '🏦 ' . $label }}</option>
+                                @endforeach
                             </select>
                         </div>
 
@@ -889,9 +938,9 @@
                                     class="form-control-s"
                                     required>
                                 <option value="">Choisir</option>
-                                <option value="cash">💵 Caisse</option>
-                                <option value="amana">🏦 Amana</option>
-                                <option value="nita">🏦 Nita</option>
+                                @foreach(\App\Support\PaymentMethod::LABELS as $value => $label)
+                                <option value="{{ $value }}">{{ $value === 'cash' ? '💵 Caisse' : '🏦 ' . $label }}</option>
+                                @endforeach
                             </select>
                         </div>
 

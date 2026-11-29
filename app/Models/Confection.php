@@ -11,6 +11,7 @@ class Confection extends Model
         'name',
         'description',
         'making_price',
+        'stock_quantity',
         'branch_id',
     ];
 
@@ -35,5 +36,22 @@ class Confection extends Model
     {
         $productsTotal = $this->products->sum(fn($p) => $p->price * $p->pivot->quantity);
         return $this->making_price + $productsTotal;
+    }
+
+    public function productions()
+    {
+        return $this->hasMany(ConfectionProduction::class);
+    }
+
+    /** Nombre de confections fabricables avec le stock actuel des composants. */
+    public function makeableFromComponents(): int
+    {
+        if ($this->products->isEmpty()) {
+            return 0;
+        }
+
+        return (int) $this->products
+            ->map(fn ($p) => $p->pivot->quantity > 0 ? intdiv(max(0, $p->stock_quantity), $p->pivot->quantity) : PHP_INT_MAX)
+            ->min();
     }
 }

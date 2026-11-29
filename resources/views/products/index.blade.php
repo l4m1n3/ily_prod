@@ -339,14 +339,19 @@
                     <div class="card-name">{{ $product->name }}</div>
                     <div class="card-desc">{{ $product->description ?? 'Aucune description' }}</div>
                     <div class="card-price">{{ number_format($product->price, 0, ',', ' ') }} FCFA</div>
+                    @if(auth()->user()->role !== 'staff' && $product->purchase_price !== null)
+                        <div style="font-size:12px;color:#9e8fc0;">Achat : {{ number_format($product->purchase_price, 0, ',', ' ') }} FCFA</div>
+                    @endif
                 </div>
                 <div class="card-footer-ps">
                     <button class="btn-card" onclick="editProduct({{ $product->id }})">
                         <i class="fas fa-pen"></i> Modifier
                     </button>
+@if(auth()->user()->role !== 'staff')
                     <button class="btn-card primary" onclick="addStockQuick({{ $product->id }}, '{{ addslashes($product->name) }}')">
                         <i class="fas fa-plus"></i> Stock
                     </button>
+                    @endif
                 </div>
             </div>
             @empty
@@ -396,7 +401,9 @@
                         <td>
                             <div class="action-btns">
                                 <button class="btn-icon" onclick="editProduct({{ $product->id }})" title="Modifier"><i class="fas fa-pen"></i></button>
+@if(auth()->user()->role !== 'staff')
                                 <button class="btn-icon" onclick="addStockQuick({{ $product->id }}, '{{ addslashes($product->name) }}')" title="Entrée stock"><i class="fas fa-plus"></i></button>
+                                @endif
                                 <button class="btn-icon danger" title="Supprimer"
                                     onclick="confirmDelete({{ $product->id }}, 'product')"><i class="fas fa-trash"></i></button>
                             </div>
@@ -511,7 +518,7 @@
                         <th>Composition</th>
                         <th>Prix confection</th>
                         <th>Prix total estimé</th>
-                        <th>Date création</th>
+                        <th>Stock prêt</th>
                         <th>Actions</th>
                     </tr>
                 </thead>
@@ -548,11 +555,25 @@
                         <td style="font-weight:700;color:#3B6D11;">
                             {{ number_format($confection->total_price, 0, ',', ' ') }} FCFA
                         </td>
-                        <td style="font-size:13px;color:#9e8fc0;">
-                            {{ $confection->created_at->format('d/m/Y') }}
+                        <td>
+                            @php $makeable = $confection->makeableFromComponents(); @endphp
+                            <div style="font-weight:800;font-size:16px;color:{{ $confection->stock_quantity > 0 ? '#3B6D11' : '#b0a0d0' }};">
+                                {{ $confection->stock_quantity }}
+                            </div>
+                            <div style="font-size:11px;color:#9e8fc0;">+ {{ $makeable }} fabricable(s)</div>
                         </td>
                         <td>
                             <div class="action-btns">
+                                <button class="btn-icon" style="color:#3B6D11;border-color:#b7dba0;" title="Fabriquer et mettre en stock"
+                                    onclick="openConfectionStock({{ $confection->id }}, @js($confection->name), 'produce', {{ $makeable }})">
+                                    <i class="fas fa-hammer"></i>
+                                </button>
+                                @if(auth()->user()->role !== 'staff' && $confection->stock_quantity > 0)
+                                <button class="btn-icon" title="Déclarer une perte"
+                                    onclick="openConfectionStock({{ $confection->id }}, @js($confection->name), 'loss', {{ $confection->stock_quantity }})">
+                                    <i class="fas fa-trash-can-arrow-up"></i>
+                                </button>
+                                @endif
                                 <button class="btn-icon" onclick="editConfection({{ $confection->id }})" title="Modifier">
                                     <i class="fas fa-pen"></i>
                                 </button>
@@ -607,10 +628,19 @@
                     </div>
                     <div class="form-row">
                         <div class="form-group">
-                            <label class="form-label-s">Prix unitaire (FCFA) *</label>
+                            <label class="form-label-s">Prix de vente (FCFA) *</label>
                             <input type="number" class="form-control-s" name="price" id="p-price"
                                    placeholder="0" min="0" step="1" required>
                         </div>
+                        @if(auth()->user()->role !== 'staff')
+                        <div class="form-group">
+                            <label class="form-label-s">Prix d'achat (FCFA)</label>
+                            <input type="number" class="form-control-s" name="purchase_price" id="p-purchase-price"
+                                   placeholder="Optionnel" min="0" step="1">
+                        </div>
+                        @endif
+                    </div>
+                    <div class="form-row">
                         <div class="form-group">
                             <label class="form-label-s">Stock initial</label>
                             <input type="number" class="form-control-s" name="stock_quantity" id="p-stock"
@@ -740,6 +770,38 @@
     </div>
 </div>
 
+
+{{-- ══════════════════════ MODAL : Stock de confections ══════════════════════ --}}
+<div class="modal fade" id="modalConfectionStock" tabindex="-1">
+    <div class="modal-dialog modal-dialog-centered modal-sm">
+        <div class="modal-content">
+            <div class="modal-header-violet d-flex align-items-center justify-content-between">
+                <h5 class="text-white fw-bold mb-0" id="cs-title">Fabriquer</h5>
+                <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal"></button>
+            </div>
+            <form id="cs-form" method="POST">
+                @csrf
+                <input type="hidden" name="action" id="cs-action">
+                <div class="modal-body p-4">
+                    <p id="cs-help" style="font-size:12px;color:#5a4a7a;"></p>
+                    <div class="form-group">
+                        <label class="form-label-s">Quantité</label>
+                        <input type="number" class="form-control-s" name="quantity" id="cs-qty" value="1" min="1" required>
+                    </div>
+                    <div class="form-group">
+                        <label class="form-label-s">Note / motif</label>
+                        <input type="text" class="form-control-s" name="reason" placeholder="Optionnel (ex : commande mariage samedi)">
+                    </div>
+                </div>
+                <div class="modal-footer border-0 px-4 pb-4">
+                    <button type="button" class="btn btn-light rounded-3 px-4" data-bs-dismiss="modal">Annuler</button>
+                    <button type="submit" class="btn-violet px-4"><i class="fas fa-check me-1"></i> Valider</button>
+                </div>
+            </form>
+        </div>
+    </div>
+</div>
+
 {{-- ══════════════════════ MODAL : Entrée stock rapide ══════════════════════ --}}
 <div class="modal fade" id="modalQuickStock" tabindex="-1">
     <div class="modal-dialog modal-dialog-centered modal-sm">
@@ -854,6 +916,22 @@ function filterServices() {
     });
 }
 
+// ── Stock de confections ─────────────────────────────────────────────────────
+function openConfectionStock(id, name, action, max) {
+    document.getElementById('cs-form').action = `/confections/${id}/stock`;
+    document.getElementById('cs-action').value = action;
+    const qty = document.getElementById('cs-qty');
+    qty.value = 1;
+    qty.max = Math.max(1, max);
+    document.getElementById('cs-title').innerHTML = action === 'produce'
+        ? '<i class="fas fa-hammer me-2"></i>Fabriquer'
+        : '<i class="fas fa-trash-can-arrow-up me-2"></i>Perte';
+    document.getElementById('cs-help').textContent = action === 'produce'
+        ? `« ${name} » : les composants sont retirés du stock maintenant et la confection est enregistrée comme prête à vendre (${max} fabricable(s) au maximum).`
+        : `« ${name} » : retirer des confections prêtes (fanées, abîmées…). ${max} en stock.`;
+    new bootstrap.Modal(document.getElementById('modalConfectionStock')).show();
+}
+
 // ── Edit produit ──────────────────────────────────────────────────────────────
 function editProduct(id) {
     const p = productsData[id];
@@ -865,6 +943,8 @@ function editProduct(id) {
     document.getElementById('p-name').value         = p.name;
     document.getElementById('p-description').value  = p.description || '';
     document.getElementById('p-price').value        = p.price;
+    const pp = document.getElementById('p-purchase-price');
+    if (pp) pp.value = p.purchase_price ?? '';
     document.getElementById('p-stock').value        = p.stock_quantity;
     document.getElementById('p-threshold').value    = p.alert_threshold || 10;
     new bootstrap.Modal(document.getElementById('modalProduct')).show();

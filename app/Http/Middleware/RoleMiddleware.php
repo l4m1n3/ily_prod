@@ -9,15 +9,15 @@ use Symfony\Component\HttpFoundation\Response;
 class RoleMiddleware
 {
     /**
-     * Handle an incoming request.
+     * Autorise uniquement les rôles listés : ->middleware('role:admin,manager')
      *
      * @param  Closure(Request): (Response)  $next
      */
-    public function handle($request, Closure $next, $role)
+    public function handle(Request $request, Closure $next, string ...$roles): Response
     {
-        if (auth()->user()->role !== $role) {
-            abort(403);
-        }
+        $user = $request->user();
+
+        abort_unless($user && in_array($user->role, $roles, true), 403, 'Accès non autorisé pour votre profil.');
 
         return $next($request);
     }

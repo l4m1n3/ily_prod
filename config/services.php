@@ -35,4 +35,9 @@ return [
         ],
     ],
 
+    // Numéro WhatsApp de la landing page (format international, chiffres uniquement)
+    'whatsapp' => [
+        'number' => env('WHATSAPP_NUMBER', '22788267196'),
+    ],
+
 ];

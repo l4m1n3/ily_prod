@@ -1,28 +1,24 @@
 <?php
 namespace App\Exports\Sheets;
 
-use Maatwebsite\Excel\Concerns\FromArray;
-
-class PaymentsSheet implements FromArray
+class PaymentsSheet extends TableSheet
 {
-    protected $data;
-
     public function __construct($data)
     {
-        $this->data = $data;
-    }
+        $rows = array_map(fn ($r) => [
+            $r['label'],
+            $r['in'],
+            $r['out'],
+            $r['in'] - $r['out'],
+        ], $data['paymentBreakdown']);
 
-    public function array(): array
-    {
-        $rows = [['Mode de paiement', 'Montant']];
+        $sum = fn ($key) => array_sum(array_column($data['paymentBreakdown'], $key));
 
-        foreach ($this->data['paymentData']['labels'] as $i => $label) {
-            $rows[] = [
-                $label,
-                $this->data['paymentData']['values'][$i],
-            ];
-        }
-
-        return $rows;
+        parent::__construct(
+            'Moyens de paiement',
+            ['Moyen de paiement', 'Encaissé (ventes)', 'Décaissé (dépenses payées)', 'Net'],
+            $rows,
+            ['TOTAL', $sum('in'), $sum('out'), $sum('in') - $sum('out')],
+        );
     }
 }

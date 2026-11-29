@@ -31,6 +31,30 @@ class Sale extends Model
         'total_amount'    => 'decimal:2',
     ];
 
+    /**
+     * Une vente dont la facture est annulée (avoir) ne compte plus nulle part.
+     * Pour la voir quand même : Sale::withCancelled().
+     */
+    protected static function booted(): void
+    {
+        static::addGlobalScope('notCancelled', function (\Illuminate\Database\Eloquent\Builder $q) {
+            $q->whereNotIn(
+                $q->qualifyColumn('id'),
+                Invoice::withCancelled()->select('sale_id')->where('status', 'cancelled')
+            );
+        });
+    }
+
+    public static function withCancelled(): \Illuminate\Database\Eloquent\Builder
+    {
+        return static::withoutGlobalScope('notCancelled');
+    }
+
+    public function resolveRouteBinding($value, $field = null)
+    {
+        return static::withCancelled()->where($field ?? $this->getRouteKeyName(), $value)->firstOrFail();
+    }
+
     public function branch()
     {
         return $this->belongsTo(Branch::class);
@@ -67,7 +91,7 @@ class Sale extends Model
 
     public function invoice()
     {
-        return $this->hasOne(Invoice::class);
+        return $this->hasOne(Invoice::class)->withoutGlobalScope('notCancelled');
     }
 
     public function client(): BelongsTo

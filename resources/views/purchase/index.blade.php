@@ -162,14 +162,14 @@
     /* Ligne réception */
     .recv-line {
         display: grid;
-        grid-template-columns: 2fr 80px 80px 80px;
+        grid-template-columns: 2fr 80px 80px 110px;
         gap: 8px; align-items: center;
         padding: 10px 0; border-bottom: 1px solid #f0ebff;
     }
     .recv-line:last-child { border-bottom: none; }
     .recv-line-header {
         display: grid;
-        grid-template-columns: 2fr 80px 80px 80px;
+        grid-template-columns: 2fr 80px 80px 110px;
         gap: 8px;
         padding: 8px 0;
         font-size: 11px; font-weight: 600;
@@ -230,6 +230,9 @@
         <small class="text-muted">Commandes & fournisseurs — {{ now()->format('d/m/Y') }}</small>
     </div>
     <div class="d-flex gap-2">
+        <a href="{{ route('purchases.export') }}" class="btn-outline-violet">
+            <i class="fas fa-file-excel"></i> Export Excel
+        </a>
         <button class="btn-outline-violet" data-bs-toggle="modal" data-bs-target="#modalSupplier">
             <i class="fas fa-truck"></i> Nouveau fournisseur
         </button>
@@ -337,6 +340,9 @@
                                 {{-- Voir détail --}}
                                 <a href="{{ route('purchases.show', $order) }}" class="btn-icon" title="Voir détail">
                                     <i class="fas fa-eye"></i>
+                                </a>
+                                <a href="{{ route('purchases.export-one', $order) }}" class="btn-icon" title="Bon de commande Excel">
+                                    <i class="fas fa-file-excel"></i>
                                 </a>
 
                                 @if($order->isPending())
@@ -481,9 +487,18 @@
                             </select>
                         </div>
                         <div class="form-group">
-                            <label class="form-label-s">Notes</label>
-                            <input type="text" class="form-control-s" name="notes" placeholder="Remarques éventuelles...">
+                            <label class="form-label-s">Paiement prévu</label>
+                            <select class="form-control-s" name="payment_method">
+                                <option value="">— À préciser à la réception —</option>
+                                @foreach(\App\Support\PaymentMethod::LABELS as $value => $label)
+                                    <option value="{{ $value }}">{{ $label }}</option>
+                                @endforeach
+                            </select>
                         </div>
+                    </div>
+                    <div class="form-group">
+                        <label class="form-label-s">Notes</label>
+                        <input type="text" class="form-control-s" name="notes" placeholder="Remarques éventuelles...">
                     </div>
 
                     {{-- Lignes articles --}}
@@ -535,8 +550,19 @@
                 <div class="modal-body p-4">
                     <div style="background:#faf8ff;border-radius:10px;padding:12px 16px;margin-bottom:16px;font-size:13px;color:#5a4a7a;">
                         <i class="fas fa-info-circle me-1" style="color:var(--violet);"></i>
-                        Saisissez les quantités réellement reçues. Le stock sera incrémenté automatiquement.
-                        Si un prix de vente est renseigné sur l'article, il sera mis à jour sur le produit.
+                        Saisissez les quantités réellement reçues et corrigez le prix d'achat si le fournisseur a facturé un autre prix.
+                        Le stock est incrémenté et le montant reçu est enregistré comme dépense payée
+                        avec le moyen de paiement choisi (déduit du solde correspondant).
+                    </div>
+
+                    <div class="form-group" style="max-width:320px;margin-bottom:18px;">
+                        <label class="form-label-s">Payé avec *</label>
+                        <select class="form-control-s" name="payment_method" id="receive-payment-method" required>
+                            <option value="">— Moyen de paiement —</option>
+                            @foreach(\App\Support\PaymentMethod::LABELS as $value => $label)
+                                <option value="{{ $value }}">{{ $label }}</option>
+                            @endforeach
+                        </select>
                     </div>
 
                     <div class="recv-line-header">
@@ -546,6 +572,11 @@
                         <span style="text-align:center;">Prix achat</span>
                     </div>
                     <div id="receive-lines-container"></div>
+
+                    <div class="po-total-bar">
+                        <span style="font-size:13px;font-weight:400;color:#9e8fc0;">Montant à décaisser :</span>
+                        <span id="receive-total">0 FCFA</span>
+                    </div>
                 </div>
                 <div class="modal-footer border-0 px-4 pb-4">
                     <button type="button" class="btn btn-light rounded-3 px-4" data-bs-dismiss="modal">Annuler</button>
@@ -644,13 +675,13 @@ let lineIndex = 0;
 function addOrderLine() {
     const idx = lineIndex++;
     const options = productsData.map(p =>
-        `<option value="${p.id}" data-price="${p.price}">${p.name}</option>`
+        `<option value="${p.id}" data-price="${p.price}" data-pprice="${p.purchase_price ?? ''}">${p.name}</option>`
     ).join('');
 
     const div = document.createElement('div');
     div.className = 'po-line';
     div.innerHTML = `
-        <select class="form-control-s ol-product" name="items[${idx}][product_id]" onchange="recalcTotal()" required>
+        <select class="form-control-s ol-product" name="items[${idx}][product_id]" onchange="prefillPurchasePrice(this)" required>
             <option value="">— Produit —</option>
             ${options}
         </select>
@@ -665,6 +696,13 @@ function addOrderLine() {
         </button>
     `;
     document.getElementById('order-lines-container').appendChild(div);
+    recalcTotal();
+}
+
+function prefillPurchasePrice(select) {
+    const opt   = select.selectedOptions[0];
+    const input = select.closest('.po-line').querySelector('.ol-pprice');
+    if (opt && opt.dataset.pprice && !input.value) input.value = opt.dataset.pprice;
     recalcTotal();
 }
 
@@ -779,38 +817,40 @@ async function openReceive(orderId) {
             return;
         }
 
-        container.innerHTML = items.map(item => `
+        document.getElementById('receive-payment-method').value = ordersData[orderId]?.payment_method ?? '';
+
+        container.innerHTML = items.map(item => {
+            const remaining = item.quantity_ordered - item.quantity_received;
+            return `
             <div class="recv-line">
                 <div>
                     <div style="font-weight:600;">
                         ${item.product?.name ?? '<span style="color:#E24B4A;">Produit introuvable</span>'}
                     </div>
                     <div style="font-size:12px;color:#9e8fc0;">
-                        Prix achat : ${Number(item.purchase_price).toLocaleString('fr-FR')} FCFA
+                        ${item.quantity_received > 0 ? 'Déjà reçu : ' + item.quantity_received + ' · ' : ''}
                         ${item.selling_price > 0
-                            ? ' · Prix vente : ' + Number(item.selling_price).toLocaleString('fr-FR') + ' FCFA'
+                            ? 'Prix vente : ' + Number(item.selling_price).toLocaleString('fr-FR') + ' FCFA'
                             : ''}
                     </div>
                 </div>
                 <div style="text-align:center;font-weight:600;color:#9e8fc0;">
                     ${item.quantity_ordered}
                 </div>
-                <input type="hidden"
-                       name="items[${item.id}][id]"
-                       value="${item.id}">
-                <input type="number"
-                       class="form-control-s"
+                <input type="hidden" name="items[${item.id}][id]" value="${item.id}">
+                <input type="number" class="form-control-s rv-qty"
                        name="items[${item.id}][quantity_received]"
-                       value="${item.quantity_ordered}"
-                       min="0"
-                       max="${item.quantity_ordered}"
+                       value="${remaining}" min="0" max="${remaining}"
                        style="width:70px;text-align:center;margin:0 auto;"
-                       required>
-                <div style="text-align:center;font-size:13px;color:#9e8fc0;">
-                    ${Number(item.purchase_price).toLocaleString('fr-FR')} FCFA
-                </div>
-            </div>
-        `).join('');
+                       oninput="recalcReceiveTotal()" required>
+                <input type="number" class="form-control-s rv-price"
+                       name="items[${item.id}][purchase_price]"
+                       value="${Number(item.purchase_price)}" min="0" step="1"
+                       style="width:100px;text-align:center;margin:0 auto;"
+                       oninput="recalcReceiveTotal()" title="Prix d'achat unitaire (modifiable)">
+            </div>`;
+        }).join('');
+        recalcReceiveTotal();
 
     } catch (err) {
         container.innerHTML = `
@@ -820,6 +860,15 @@ async function openReceive(orderId) {
             </div>`;
     }
 }
+function recalcReceiveTotal() {
+    let total = 0;
+    document.querySelectorAll('#receive-lines-container .recv-line').forEach(line => {
+        total += (parseFloat(line.querySelector('.rv-qty')?.value) || 0)
+               * (parseFloat(line.querySelector('.rv-price')?.value) || 0);
+    });
+    document.getElementById('receive-total').textContent = total.toLocaleString('fr-FR') + ' FCFA';
+}
+
 // ── Edit fournisseur ──────────────────────────────────────────────────────────
 function editSupplier(id) {
     const s = suppliersData[id];

@@ -213,9 +213,9 @@
         <small class="text-muted">Inventaire en temps réel — {{ now()->format('d/m/Y') }}</small>
     </div>
     <div class="d-flex gap-2">
-        <button class="btn-outline-violet" onclick="openModal('modal-export')">
-            <i class="fas fa-download"></i> Exporter
-        </button>
+        <a href="{{ route('stock.export') }}" class="btn-outline-violet">
+            <i class="fas fa-file-excel"></i> Export Excel
+        </a>
         <button class="btn-violet" data-bs-toggle="modal" data-bs-target="#modalEntree">
             <i class="fas fa-plus"></i> Nouvelle entrée
         </button>

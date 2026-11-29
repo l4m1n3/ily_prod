@@ -401,6 +401,7 @@
 
         <li class="nav-section">Gestion</li>
 
+        @if(auth()->user()?->role !== 'staff')
         <li class="nav-item">
             <a href="{{ route('stock.index') }}"
                title="Stock"
@@ -411,6 +412,7 @@
                 @endif
             </a>
         </li>
+        @endif
 
         <li class="nav-item">
             <a href="{{ route('products.index') }}"
@@ -420,6 +422,7 @@
             </a>
         </li>
 
+        @if(auth()->user()?->role !== 'staff')
         <li class="nav-item">
             <a href="{{ route('purchases.index') }}"
                title="Réapprovisionnement"
@@ -430,6 +433,7 @@
                 @endif
             </a>
         </li>
+        @endif
 
         <li class="nav-item">
             <a href="{{ route('invoices.index') }}"
@@ -586,5 +590,6 @@
 
 @stack('scripts')
 
+@include('partials.keep-scroll')
 </body>
 </html>

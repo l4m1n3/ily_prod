@@ -4,6 +4,8 @@ namespace App\Http\Controllers;
 
 use Illuminate\Http\Request;
 use App\Models\Invoice;
+use App\Models\CreditNote;
+use App\Services\InvoiceCancellation;
 use App\Models\Sale;
 use App\Models\Confection;
 use Carbon\Carbon;
@@ -103,7 +105,7 @@ class InvoiceController extends Controller
         $today    = Carbon::today();
 
         // ─── Factures paginées ────────────────────────────────────────────────
-        $invoicesQuery = Invoice::with([
+        $invoicesQuery = Invoice::withCancelled()->with(['creditNote',
             'sale.user',
             'sale.saleItems.product',
             'sale.saleServices.service',
@@ -147,13 +149,13 @@ class InvoiceController extends Controller
         }
 
         // ─── Ventes non facturées ─────────────────────────────────────────────
-        $invoicedSaleIds = Invoice::where('branch_id', $branchId)->pluck('sale_id');
+        $invoicedSaleIds = Invoice::withCancelled()->where('branch_id', $branchId)->pluck('sale_id');
         $uninvoicedSales = Sale::where('branch_id', $branchId)
             ->whereNotIn('id', $invoicedSaleIds)
             ->latest('sold_at')->get();
 
         // ─── Données JSON pour aperçu JS ──────────────────────────────────────
-        $invoicesDataQuery = Invoice::with([
+        $invoicesDataQuery = Invoice::withCancelled()->with([
             'sale.saleItems.product',
             'sale.saleServices.service',
             'sale.saleConfections.confection',
@@ -244,5 +246,44 @@ class InvoiceController extends Controller
             
         activity_log('invoice_pdf_generated', "PDF facture générée : {$invoice->invoice_number}");
         return $pdf->download($invoice->invoice_number . '.pdf');
+    }
+
+    // ── Annulation avec facture d'avoir (manager / admin) ─────────────────────
+    public function cancel(Request $request, Invoice $invoice, InvoiceCancellation $cancellation)
+    {
+        $user = auth()->user();
+        abort_if($user->role !== 'admin' && $invoice->branch_id !== $user->branch_id, 403);
+
+        $data = $request->validate([
+            'reason'  => 'required|string|min:5|max:500',
+            'restock' => 'nullable|boolean',
+        ], [
+            'reason.required' => "Le motif d'annulation est obligatoire.",
+            'reason.min'      => "Le motif d'annulation est trop court.",
+        ]);
+
+        try {
+            $note = $cancellation->cancel($invoice, $user, $data['reason'], $request->boolean('restock'));
+        } catch (\RuntimeException $e) {
+            return back()->with('error', $e->getMessage());
+        }
+
+        return back()->with('success', "Facture {$invoice->invoice_number} annulée. Avoir {$note->number} émis.");
+    }
+
+    // ── PDF de la facture d'avoir ─────────────────────────────────────────────
+    public function creditNotePdf(CreditNote $creditNote)
+    {
+        $user = auth()->user();
+        abort_if($user->role !== 'admin' && $creditNote->branch_id !== $user->branch_id, 403);
+
+        $creditNote->load(['invoice', 'sale.saleItems.product', 'sale.saleServices.service', 'sale.saleConfections.confection', 'user', 'client', 'branch']);
+        $logo = base64_encode(file_get_contents(public_path('logo.jpeg')));
+
+        activity_log('credit_note_pdf', "PDF avoir généré : {$creditNote->number}");
+
+        return PDF::loadView('facturation.avoir', compact('creditNote', 'logo'))
+            ->setPaper('A4', 'portrait')
+            ->download($creditNote->number . '.pdf');
     }
 }

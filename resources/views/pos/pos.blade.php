@@ -587,10 +587,7 @@
         {{-- ─── CLIENT ───────────────────────────────────────────────────── --}}
         <div class="client-section">
             <div class="client-section-label">
-                <span><i class="fas fa-user me-1"></i> Client</span>
-                <button class="client-anonymous-toggle" type="button" onclick="posToggleAnonymous()">
-                    Vente anonyme
-                </button>
+                <span><i class="fas fa-user me-1"></i> Client <span style="color:#E24B4A;">*</span></span>
             </div>
 
             {{-- État : anonyme --}}
@@ -630,7 +627,7 @@
                 <div class="client-new-form" id="client-new-form">
                     <div class="client-new-form-row">
                         <input type="text" id="new-client-name"  placeholder="Nom complet *">
-                        <input type="text" id="new-client-phone" placeholder="Téléphone">
+                        <input type="tel" id="new-client-phone" placeholder="Téléphone *">
                     </div>
                     <div class="client-new-actions">
                         <button class="btn-new-client-cancel"  type="button" onclick="posCloseNewForm()">Annuler</button>
@@ -809,6 +806,7 @@ function posInitials(name) {
 function posStockBadge(item) {
     if (item.type === 'service') return '<span class="badge-stock badge-purple">Service</span>';
     if (item.type === 'confection') {
+        if (item.ready > 0)   return `<span class="badge-stock badge-green">Prêt (${item.ready})</span>`;
         if (item.stock === 0) return '<span class="badge-stock badge-red">Composants épuisés</span>';
         if (item.stock <= 3)  return `<span class="badge-stock badge-amber">Stock limité (${item.stock})</span>`;
         return '<span class="badge-stock badge-green">Disponible</span>';
@@ -909,6 +907,13 @@ document.addEventListener('click', e => {
 });
 
 function posSelectExistingClient(id, name, phone) {
+    if (!phone) {
+        phone = (prompt(`${name} n'a pas de numéro enregistré.\nSaisissez son téléphone (obligatoire) :`) || '').trim();
+        if (phone.length < 8) {
+            alert('Téléphone obligatoire (8 chiffres minimum) pour enregistrer une vente.');
+            return;
+        }
+    }
     posClient = { mode: 'existing', id, name, phone };
     posRenderClientChip();
     document.getElementById('client-dropdown').classList.remove('open');
@@ -938,7 +943,13 @@ function posConfirmNewClient() {
         document.getElementById('new-client-name').focus();
         return;
     }
+    if (phone.replace(/\D/g, '').length < 8) {
+        document.getElementById('new-client-phone').style.borderColor = '#E24B4A';
+        document.getElementById('new-client-phone').focus();
+        return;
+    }
     document.getElementById('new-client-name').style.borderColor = '';
+    document.getElementById('new-client-phone').style.borderColor = '';
     posClient = { mode: 'new', id: null, name, phone };
     posCloseNewForm();
     posRenderClientChip();
@@ -1132,6 +1143,13 @@ const payLabels = {
 function posCheckout() {
     if (!posCart.length) return;
 
+    // Client obligatoire (nom + téléphone)
+    if (!(posClient.mode === 'existing' || posClient.mode === 'new') || !posClient.phone) {
+        alert('Sélectionnez ou créez un client (nom et téléphone) avant de valider la vente.');
+        document.getElementById('client-search-input')?.focus();
+        return;
+    }
+
     const subtotal        = posCart.reduce((s, c) => s + c.price * c.qty, 0);
     const discountAmount  = posComputeDiscountAmount(subtotal);
     const total           = subtotal - discountAmount;
@@ -1209,7 +1227,7 @@ function posSubmit() {
     );
 
     const isAnon = posClient.mode === 'anonymous';
-    document.getElementById('input-is-anonymous').value  = isAnon ? '1' : '0';
+    document.getElementById('input-is-anonymous').value  = '0';
     document.getElementById('input-client-id').value     = posClient.id    ?? '';
     document.getElementById('input-client-name').value   = posClient.name  ?? '';
     document.getElementById('input-client-phone').value  = posClient.phone ?? '';

@@ -31,10 +31,13 @@ class ProductController extends Controller
 
     public function store(Request $request)
     {
+        $isStaff = auth()->user()->role === 'staff';
+
         $request->validate([
             'name'            => 'required|string|max:255',
             'description'     => 'nullable|string',
             'price'           => 'required|numeric|min:0',
+            'purchase_price'  => 'nullable|numeric|min:0',
             'stock_quantity'  => 'required|integer|min:0',
             'alert_threshold' => 'nullable|integer|min:0',
         ]);
@@ -43,6 +46,7 @@ class ProductController extends Controller
             'name'            => $request->name,
             'description'     => $request->description,
             'price'           => $request->price,
+            'purchase_price'  => $isStaff ? null : $request->purchase_price,
             'stock_quantity'  => $request->stock_quantity,
             'alert_threshold' => $request->alert_threshold ?? 10,
             'branch_id'       => auth()->user()->branch_id,
@@ -54,22 +58,34 @@ class ProductController extends Controller
 
     public function update(Request $request, Product $product)
     {
+        $isStaff = auth()->user()->role === 'staff';
+
         $request->validate([
             'name'            => 'required|string|max:255',
             'description'     => 'nullable|string',
             'price'           => 'required|numeric|min:0',
+            'purchase_price'  => 'nullable|numeric|min:0',
             'stock_quantity'  => 'required|integer|min:0',
             'alert_threshold' => 'nullable|integer|min:0',
         ]);
 
-        $product->update([
+        $data = [
             'name'            => $request->name,
             'description'     => $request->description,
             'price'           => $request->price,
-            'stock_quantity'  => $request->stock_quantity,
             'alert_threshold' => $request->alert_threshold ?? 10,
             'branch_id'       => auth()->user()->branch_id,
-        ]);
+        ];
+
+        // Le staff n'a pas accès au stock ni aux prix d'achat
+        if (!$isStaff) {
+            $data['stock_quantity'] = $request->stock_quantity;
+            if ($request->has('purchase_price')) {
+                $data['purchase_price'] = $request->purchase_price;
+            }
+        }
+
+        $product->update($data);
 
         activity_log('product_updated', "Produit mis à jour : {$product->name}");
         return back()->with('success', 'Produit mis à jour avec succès.');

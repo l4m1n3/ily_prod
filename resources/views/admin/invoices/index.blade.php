@@ -107,13 +107,21 @@
                         <td class="text-center">
                          <div class="d-flex justify-content-center gap-1">
                             {{-- ✅ FIX : route avec paramètre --}}
+                           @if($invoice->status !== 'cancelled')
                            <form method="POST" action="{{ route('admin.invoices.cancel', $invoice->id) }}"
-                                  onsubmit="return confirm('Annuler la facture {{ $invoice->invoice_number }} ?')">
-                                @csrf @method('POST')
-                                <button class="btn btn-sm btn-outline-danger" style="border-radius:7px;" title="Annuler">
+                                  onsubmit="const r = prompt('Motif de l\'annulation de {{ $invoice->invoice_number }} (obligatoire) :'); if (!r || r.trim().length < 5) { alert('Motif obligatoire (5 caractères minimum).'); return false; } this.reason.value = r; this.restock.value = confirm('Remettre les articles en stock ?') ? 1 : 0; return true;">
+                                @csrf
+                                <input type="hidden" name="reason">
+                                <input type="hidden" name="restock" value="1">
+                                <button class="btn btn-sm btn-outline-danger" style="border-radius:7px;" title="Annuler (facture d'avoir)">
                                     <i class="fas fa-ban"></i>
                                 </button>
                             </form>
+                           @elseif($invoice->creditNote)
+                           <a href="{{ route('credit-notes.pdf', $invoice->creditNote) }}" class="btn btn-sm btn-outline-secondary" style="border-radius:7px;" title="{{ $invoice->creditNote->reason }}">
+                               {{ $invoice->creditNote->number }}
+                           </a>
+                           @endif
 
                         </div>
                     </td>

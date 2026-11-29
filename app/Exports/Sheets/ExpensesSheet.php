@@ -1,32 +1,27 @@
 <?php
 namespace App\Exports\Sheets;
 
-use Maatwebsite\Excel\Concerns\FromArray;
-use Maatwebsite\Excel\Concerns\FromCollection;
-use Maatwebsite\Excel\Concerns\WithHeadings;
-class ExpensesSheet implements FromCollection, WithHeadings
-{
-    protected $expenses;
+use App\Support\PaymentMethod;
 
+class ExpensesSheet extends TableSheet
+{
     public function __construct($data)
     {
-        $this->expenses = $data['expenses'];
-    }
+        $expenses = $data['expenses'];
 
-    public function collection()
-    {
-        return $this->expenses->map(function ($e) {
-            return [
+        parent::__construct(
+            'Dépenses',
+            ['Date', 'Intitulé', 'Type', 'Moyen de paiement', 'Statut', 'Montant', 'Saisi par'],
+            $expenses->map(fn ($e) => [
+                \Carbon\Carbon::parse($e->expense_date)->format('d/m/Y'),
                 $e->title,
-                $e->type,
-                $e->amount,
-                $e->expense_date,
-            ];
-        });
-    }
-
-    public function headings(): array
-    {
-        return ['Intitulé', 'Type', 'Montant', 'Date'];
+                ucfirst($e->type),
+                PaymentMethod::label($e->payment_method),
+                $e->status,
+                (float) $e->amount,
+                $e->user->name ?? '—',
+            ])->all(),
+            ['TOTAL', '', '', '', '', (float) $expenses->sum('amount'), ''],
+        );
     }
 }
