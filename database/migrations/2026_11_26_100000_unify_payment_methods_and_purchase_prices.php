@@ -24,6 +24,9 @@ return new class extends Migration
 
     public function up(): void
     {
+        // Avant le changement de type : l'ancienne valeur 'western' devient 'western_union'
+        DB::table('expenses')->where('payment_method', 'western')->update(['payment_method' => 'western_union']);
+
         foreach ($this->columns as $table => $cols) {
             foreach ($cols as $col) {
                 if (DB::getDriverName() === 'pgsql') {
@@ -33,22 +36,28 @@ return new class extends Migration
                 Schema::table($table, function (Blueprint $t) use ($col, $table) {
                     $column = $t->string($col, 30);
                     if ($table === 'expenses') {
-                        $column->default('cash');
+                        // nullable : des dépenses existantes n'ont pas de moyen de paiement
+                        // (NULL) ; les rendre obligatoires ferait échouer MySQL (1265).
+                        $column->nullable()->default('cash');
                     }
                     $column->change();
                 });
             }
         }
 
-        DB::table('expenses')->where('payment_method', 'western')->update(['payment_method' => 'western_union']);
+        // hasColumn : la migration peut être relancée après un échec partiel
+        // (MySQL ne sait pas annuler un ALTER TABLE déjà exécuté).
+        if (! Schema::hasColumn('purchase_orders', 'payment_method')) {
+            Schema::table('purchase_orders', function (Blueprint $t) {
+                $t->string('payment_method', 30)->nullable()->after('status');
+            });
+        }
 
-        Schema::table('purchase_orders', function (Blueprint $t) {
-            $t->string('payment_method', 30)->nullable()->after('status');
-        });
-
-        Schema::table('products', function (Blueprint $t) {
-            $t->decimal('purchase_price', 10, 2)->nullable()->after('price');
-        });
+        if (! Schema::hasColumn('products', 'purchase_price')) {
+            Schema::table('products', function (Blueprint $t) {
+                $t->decimal('purchase_price', 10, 2)->nullable()->after('price');
+            });
+        }
     }
 
     public function down(): void
