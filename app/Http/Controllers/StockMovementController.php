@@ -6,7 +6,6 @@ use Illuminate\Http\Request;
 use App\Models\Product;
 use App\Models\StockMovement;
 use Carbon\Carbon;
-use Illuminate\Support\Facades\DB;
 
 class StockMovementController extends Controller
 {
@@ -18,22 +17,9 @@ class StockMovementController extends Controller
             ->orderBy('name')
             ->get();
 
-        // Récupérer le dernier prix d'achat par produit
-        // depuis la dernière commande réceptionnée
-        $lastPurchasePrices = DB::table('purchase_order_items as poi')
-            ->join('purchase_orders as po', 'poi.purchase_order_id', '=', 'po.id')
-            ->where('po.branch_id', $branchId)
-            ->where('po.status', 'received')
-            ->select('poi.product_id', 'poi.purchase_price')
-            ->orderByDesc('po.received_at')
-            ->get()
-            ->unique('product_id')        // garde seulement le plus récent par produit
-            ->keyBy('product_id');
-
-        // Attacher le prix d'achat à chaque produit
-        $products->each(function ($product) use ($lastPurchasePrices) {
-            $product->last_purchase_price = $lastPurchasePrices[$product->id]->purchase_price ?? null;
-        });
+        // Prix d'achat : fiche produit, à défaut dernière commande reçue (même règle que l'export)
+        $purchasePrices = Product::purchasePrices($products, $branchId);
+        $products->each(fn ($product) => $product->last_purchase_price = $purchasePrices[$product->id]);
 
         // Marge brute si les deux prix sont disponibles
         $products->each(function ($product) {
@@ -47,7 +33,7 @@ class StockMovementController extends Controller
             }
         });
 
-        $criticalCount       = $products->filter(fn($p) => $p->stock_quantity < $p->alert_threshold && $p->stock_quantity > 0)->count();
+        $criticalCount       = $products->filter(fn($p) => $p->stock_quantity <= $p->alert_threshold && $p->stock_quantity > 0)->count();
         $stockValue          = $products->sum(fn($p) => $p->price * $p->stock_quantity);
         $recentMovements     = \App\Models\StockMovement::where('branch_id', $branchId)
             ->where('created_at', '>=', now()->subDays(30))->count();
@@ -119,7 +105,12 @@ class StockMovementController extends Controller
             'reason'     => 'nullable|string|max:255',
         ]);
         $userBranchId = auth()->user()->branch_id;
-        $product = Product::findOrFail($request->product_id);
+
+        // Le produit doit appartenir à la boutique de l'utilisateur
+        $product = Product::where('branch_id', $userBranchId)->find($request->product_id);
+        if (! $product) {
+            return back()->with('error', "Ce produit n'appartient pas à votre boutique.");
+        }
 
         // Vérifier stock suffisant pour sortie/perte
         if (in_array($request->type, ['out', 'loss']) && $product->stock_quantity < $request->quantity) {
@@ -149,11 +140,104 @@ class StockMovementController extends Controller
     // ── Export Excel de l'état du stock ──────────────────────────────────────
     public function export()
     {
+        $branchId = auth()->user()->branch_id;
+        if (! $branchId) {
+            return $this->noBranch();
+        }
+
         activity_log('stock_export', 'Export Excel du stock');
 
         return \Maatwebsite\Excel\Facades\Excel::download(
-            new \App\Exports\StockExport(auth()->user()->branch_id),
+            new \App\Exports\StockExport($branchId),
             'stock_' . now()->format('Ymd_His') . '.xlsx'
         );
+    }
+
+    // ── Export Excel des mouvements sur une période ──────────────────────────
+    public function exportMovements(Request $request)
+    {
+        $request->validate([
+            'start' => 'required|date',
+            'end'   => 'required|date|after_or_equal:start',
+        ]);
+
+        $branchId = auth()->user()->branch_id;
+        if (! $branchId) {
+            return $this->noBranch();
+        }
+
+        $start = Carbon::parse($request->start)->startOfDay();
+        $end   = Carbon::parse($request->end)->endOfDay();
+
+        activity_log('stock_movements_export', "Export Excel des mouvements de stock du {$start->format('d/m/Y')} au {$end->format('d/m/Y')}");
+
+        return \Maatwebsite\Excel\Facades\Excel::download(
+            new \App\Exports\StockMovementsExport($branchId, $start, $end),
+            'mouvements_' . $start->format('Ymd') . '_' . $end->format('Ymd') . '.xlsx'
+        );
+    }
+
+    // ── Prix d'achat : modèle Excel prérempli avec les produits de la boutique ──
+    public function purchasePriceTemplate()
+    {
+        $branchId = auth()->user()->branch_id;
+        if (! $branchId) {
+            return $this->noBranch();
+        }
+
+        $products = Product::where('branch_id', $branchId)->orderBy('name')->get();
+        $costs    = Product::purchasePrices($products, $branchId);
+
+        return \Maatwebsite\Excel\Facades\Excel::download(
+            new \App\Exports\Sheets\TableSheet(
+                "Prix d'achat",
+                ['ID', 'Produit', 'Prix vente', 'Prix achat'],
+                $products->map(fn ($p) => [$p->id, $p->name, (float) $p->price, $costs[$p->id]])->all(),
+            ),
+            'prix_achat_' . now()->format('Ymd') . '.xlsx'
+        );
+    }
+
+    // ── Prix d'achat : mise à jour groupée depuis un fichier ─────────────────
+    public function importPurchasePrices(Request $request, \App\Services\PurchasePriceImport $importer)
+    {
+        $request->validate(
+            ['file' => 'required|file|extensions:xlsx,xls,csv|max:2048'],
+            [
+                'file.required'   => 'Choisissez un fichier à importer.',
+                'file.extensions' => 'Le fichier doit être au format Excel (.xlsx, .xls) ou CSV.',
+                'file.*'          => "Le fichier n'a pas pu être envoyé (2 Mo maximum).",
+            ]
+        );
+
+        $branchId = auth()->user()->branch_id;
+        if (! $branchId) {
+            return $this->noBranch();
+        }
+
+        try {
+            $result = $importer->import($request->file('file'), $branchId);
+        } catch (\RuntimeException $e) {
+            return redirect()->route('stock.index')->with('error', $e->getMessage());
+        }
+
+        // Trace : anciens et nouveaux prix, pour pouvoir revenir en arrière
+        $detail = collect($result['changes'])->take(300)
+            ->map(fn ($c) => "{$c['name']} : " . ($c['old'] ?? '—') . " → {$c['new']}")->implode(' ; ');
+        activity_log('purchase_prices_import', 'Import des prix : ' . count($result['changes']) . " produits modifiés. {$detail}");
+
+        return redirect()->route('stock.index')->with('price_import', [
+            'count'     => count($result['changes']),
+            'unchanged' => $result['unchanged'],
+            'skipped'   => count($result['ignored']),
+            'changes'   => array_slice($result['changes'], 0, 200),
+            'ignored'   => array_slice($result['ignored'], 0, 100),
+        ]);
+    }
+
+    private function noBranch()
+    {
+        return redirect()->route('stock.index')
+            ->with('error', "Action impossible : aucune boutique n'est attribuée à votre compte. Contactez un administrateur.");
     }
 }

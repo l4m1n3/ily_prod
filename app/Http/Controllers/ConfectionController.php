@@ -8,9 +8,65 @@ use App\Models\Product;
 use App\Models\ConfectionProduction;
 use App\Models\StockMovement;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\Rule;
+use Illuminate\Validation\ValidationException;
 
 class ConfectionController extends Controller
 {
+    // ── Création depuis le catalogue du point de vente (réponse JSON) ────────
+    public function storeFromPos(Request $request)
+    {
+        $branchId = auth()->user()->branch_id;
+
+        $data = $request->validate([
+            'name'                => 'required|string|max:255',
+            'making_price'        => 'required|numeric|min:0|max:99999999',
+            'products'            => 'required|array|min:1|max:50',
+            'products.*.id'       => ['required', 'integer', Rule::exists('products', 'id')->where('branch_id', $branchId)],
+            'products.*.quantity' => 'required|integer|min:1|max:10000',
+        ], [
+            'name.required'         => 'Indiquez le nom de la confection.',
+            'making_price.*'        => "Indiquez le prix de la main-d'œuvre (0 si gratuit).",
+            'products.required'     => 'Ajoutez au moins un composant.',
+            'products.*.id.*'       => 'Choisissez un produit de votre boutique.',
+            'products.*.quantity.*' => 'Quantité invalide.',
+        ]);
+
+        $name  = trim($data['name']);
+        $lower = mb_strtolower($name);
+        $twin  = Confection::where('branch_id', $branchId)->get(['id', 'name'])
+            ->first(fn ($c) => mb_strtolower(trim($c->name)) === $lower);
+        if ($twin) {
+            throw ValidationException::withMessages(['name' => "« {$twin->name} » existe déjà."]);
+        }
+
+        // Un même produit choisi deux fois : on additionne
+        $components = collect($data['products'])->groupBy('id')->map(fn ($lines) => (int) $lines->sum('quantity'));
+
+        // Sans assez de composants, la confection ne pourrait pas être vendue
+        $short = Product::whereKey($components->keys())->get()
+            ->filter(fn ($p) => $p->stock_quantity < $components[$p->id])
+            ->map(fn ($p) => "{$p->name} (besoin {$components[$p->id]}, stock {$p->stock_quantity})");
+        if ($short->isNotEmpty()) {
+            throw ValidationException::withMessages(['products' => 'Stock insuffisant : ' . $short->implode(', ')]);
+        }
+
+        $confection = DB::transaction(function () use ($name, $data, $components, $branchId) {
+            $confection = Confection::create([
+                'name'         => $name,
+                'making_price' => $data['making_price'],
+                'branch_id'    => $branchId,
+            ]);
+            $confection->products()->attach($components->map(fn ($qty) => ['quantity' => $qty])->all());
+
+            return $confection;
+        });
+
+        activity_log('confection_created', "Confection créée depuis le point de vente : {$confection->name}");
+
+        return response()->json($confection->fresh('products')->toPosItem(), 201);
+    }
+
     public function store(Request $request)
     {
         $request->validate([
@@ -18,7 +74,7 @@ class ConfectionController extends Controller
             'description'  => 'nullable|string',
             'making_price' => 'required|numeric|min:0',
             'products'     => 'nullable|array',
-            'products.*.id'       => 'required|exists:products,id',
+            'products.*.id'       => ['required', Rule::exists('products', 'id')->where('branch_id', auth()->user()->branch_id)],
             'products.*.quantity' => 'required|integer|min:1',
         ]);
 
@@ -53,7 +109,7 @@ class ConfectionController extends Controller
             'description'  => 'nullable|string',
             'making_price' => 'required|numeric|min:0',
             'products'     => 'nullable|array',
-            'products.*.id'       => 'required|exists:products,id',
+            'products.*.id'       => ['required', Rule::exists('products', 'id')->where('branch_id', auth()->user()->branch_id)],
             'products.*.quantity' => 'required|integer|min:1',
         ]);
 

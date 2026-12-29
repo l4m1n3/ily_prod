@@ -92,19 +92,7 @@ class SaleController extends Controller
             'serviceType' => $s->type,
         ])->values()->toArray();
 
-        $confectionsJson = $confections->map(fn($c) => [
-            'id'          => 'c' . $c->id,
-            'name'        => $c->name,
-            'type'        => 'confection',
-            'price'       => (float) $c->total_price,
-            'stock'       => (int) $c->stock_quantity + $c->makeableFromComponents(),
-            'ready'       => (int) $c->stock_quantity,
-            'dbId'        => $c->id,
-            'composition' => $c->products->map(fn($p) => [
-                'name' => $p->name,
-                'qty'  => $p->pivot->quantity,
-            ])->toArray(),
-        ])->values()->toArray();
+        $confectionsJson = $confections->map(fn($c) => $c->toPosItem())->values()->toArray();
 
         $clientsJson = $clients->map(fn($c) => [
             'id'    => $c->id,
@@ -142,28 +130,43 @@ class SaleController extends Controller
                 // Client obligatoire : existant (client_id) ou nouveau (nom + téléphone)
                 'client_id'       => 'nullable|required_without:client_name|exists:clients,id',
                 'client_name'     => 'nullable|required_without:client_id|string|max:255',
-                'client_phone'    => 'nullable|required_without:client_id|string|min:8|max:30',
+                'client_phone'    => [
+                    'nullable', 'required_without:client_id', 'string', 'max:30',
+                    // Le numéro déjà enregistré d'un client existant n'est pas recontrôlé
+                    function ($attribute, $value, $fail) use ($request) {
+                        if (! $request->filled('client_id') && ! Client::isValidPhone($value)) {
+                            $fail('Le numéro de téléphone du client est invalide (8 chiffres minimum).');
+                        }
+                    },
+                ],
                 'discount_type'   => 'nullable|in:percentage,fixed',
                 'discount_value'  => 'nullable|numeric|min:0',
             ], [
                 'client_id.required_without'    => 'Le client est obligatoire pour enregistrer une vente.',
                 'client_name.required_without'  => 'Le nom du client est obligatoire.',
                 'client_phone.required_without' => 'Le téléphone du client est obligatoire.',
-                'client_phone.min'              => 'Le numéro de téléphone du client est trop court.',
             ]);
 
             // Un client existant sans numéro doit en recevoir un
             if ($request->filled('client_id')) {
                 $existing = Client::find($request->client_id);
-                if ($existing && blank($existing->phone) && blank($request->client_phone)) {
-                    return back()->with('error', "Le client {$existing->name} n'a pas de téléphone : saisissez-le pour valider la vente.");
+                if ($existing && blank($existing->phone) && ! Client::isValidPhone($request->client_phone)) {
+                    return back()->withInput()->with('error', "Le client {$existing->name} n'a pas de téléphone valide : saisissez-le pour valider la vente.");
                 }
             }
 
             $cartData = json_decode($request->cart_data, true);
 
             if (empty($cartData)) {
-                return back()->with('error', 'Le panier est vide.');
+                return back()->withInput()->with('error', 'Le panier est vide.');
+            }
+
+            // Les articles vendus doivent venir de la boutique où la vente est enregistrée
+            foreach (['produit' => Product::class, 'confection' => Confection::class] as $type => $model) {
+                $ids = collect($cartData)->where('type', $type)->pluck('db_id')->unique();
+                if ($model::where('branch_id', auth()->user()->branch_id)->whereKey($ids)->count() !== $ids->count()) {
+                    return back()->withInput()->with('error', "Un article du panier n'est pas disponible dans votre boutique.");
+                }
             }
 
             $sale = null;
@@ -181,12 +184,15 @@ class SaleController extends Controller
                         Client::whereKey($clientId)->where('phone', '')->update(['phone' => $request->client_phone]);
                     }
                 } else {
-                    // Nouveau client saisi en inline — on le crée
-                    $clientId = Client::create([
-                        'name'      => $request->client_name,
-                        'phone'     => $request->client_phone,
-                        'branch_id' => $branchId,
-                    ])->id;
+                    // Nouveau client saisi en inline — on réutilise la fiche si le numéro
+                    // existe déjà (toutes boutiques), sinon on la crée
+                    $client = Client::findByPhone($request->client_phone, $request->client_name)
+                        ?? Client::create([
+                            'name'      => trim($request->client_name),
+                            'phone'     => trim($request->client_phone),
+                            'branch_id' => $branchId,
+                        ]);
+                    $clientId = $client->id;
                 }
 
                 // ── 2. Calcul du sous-total et de la remise ────────────────────
@@ -341,7 +347,7 @@ class SaleController extends Controller
             FacadesLog::error('Erreur lors de la création de la vente : ' . $th->getMessage(), [
                 'stack' => $th->getTraceAsString(),
             ]);
-            return back()->with('error', 'Une erreur est survenue lors de l\'enregistrement de la vente. Veuillez réessayer.');
+            return back()->withInput()->with('error', 'Une erreur est survenue lors de l\'enregistrement de la vente. Veuillez réessayer.');
         }
     }
     // ── Historique ────────────────────────────────────────────────────────────
@@ -363,6 +369,8 @@ class SaleController extends Controller
     // ── Détail vente ──────────────────────────────────────────────────────────
     public function show(Sale $sale)
     {
+        $this->authorizeBranch($sale->branch_id);
+
         $sale->load([
             'saleItems.product',
             'saleServices.service',

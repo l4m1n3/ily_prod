@@ -58,6 +58,8 @@ class ProductController extends Controller
 
     public function update(Request $request, Product $product)
     {
+        $this->authorizeBranch($product->branch_id);
+
         $isStaff = auth()->user()->role === 'staff';
 
         $request->validate([
@@ -74,7 +76,6 @@ class ProductController extends Controller
             'description'     => $request->description,
             'price'           => $request->price,
             'alert_threshold' => $request->alert_threshold ?? 10,
-            'branch_id'       => auth()->user()->branch_id,
         ];
 
         // Le staff n'a pas accès au stock ni aux prix d'achat

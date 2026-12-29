@@ -318,8 +318,8 @@
         <div class="cards-grid" id="prod-grid">
             @forelse($products as $product)
             @php
-                if ($product->stock_quantity === 0) { $sk = 'critical'; $si = '💀'; }
-                elseif ($product->stock_quantity < ($product->alert_threshold ?? 10)) { $sk = 'low'; $si = '⚠️'; }
+                if ($product->stock_quantity <= 0) { $sk = 'critical'; $si = '💀'; }
+                elseif ($product->stock_quantity <= ($product->alert_threshold ?? 10)) { $sk = 'low'; $si = '⚠️'; }
                 else { $sk = 'ok'; $si = '✅'; }
                 $icons = ['ok'=>'📦','low'=>'📦','critical'=>'📦'];
                 $emojis = [1=>'🌸',2=>'🪴',3=>'🎁',4=>'🏺',5=>'🌺'];
@@ -382,8 +382,8 @@
                 <tbody>
                     @foreach($products as $product)
                     @php
-                        if ($product->stock_quantity === 0) { $sk = 'critical'; $sl = 'Rupture'; }
-                        elseif ($product->stock_quantity < ($product->alert_threshold ?? 10)) { $sk = 'low'; $sl = 'Bas'; }
+                        if ($product->stock_quantity <= 0) { $sk = 'critical'; $sl = 'Rupture'; }
+                        elseif ($product->stock_quantity <= ($product->alert_threshold ?? 10)) { $sk = 'low'; $sl = 'Bas'; }
                         else { $sk = 'ok'; $sl = 'OK'; }
                     @endphp
                     <tr data-name="{{ strtolower($product->name) }}"

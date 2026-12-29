@@ -18,8 +18,10 @@ class StockExport implements WithMultipleSheets
     public function sheets(): array
     {
         $products = Product::where('branch_id', $this->branchId)->orderBy('name')->get();
+        $costs    = Product::purchasePrices($products, $this->branchId);
 
-        $rows = $products->map(function (Product $p) {
+        $rows = $products->map(function (Product $p) use ($costs) {
+            $cost   = $costs[$p->id];
             $status = match (true) {
                 $p->stock_quantity <= 0                    => 'Rupture',
                 $p->stock_quantity <= $p->alert_threshold  => 'Stock bas',
@@ -31,9 +33,9 @@ class StockExport implements WithMultipleSheets
                 $p->stock_quantity,
                 $p->alert_threshold,
                 $status,
-                $p->purchase_price !== null ? (float) $p->purchase_price : '',
+                $cost ?? '',
                 (float) $p->price,
-                $p->purchase_price !== null ? $p->stock_quantity * (float) $p->purchase_price : '',
+                $cost !== null ? $p->stock_quantity * $cost : '',
                 $p->stock_quantity * (float) $p->price,
             ];
         })->all();
@@ -59,7 +61,7 @@ class StockExport implements WithMultipleSheets
                 $rows,
                 [
                     'TOTAL', $products->sum('stock_quantity'), '', '', '', '',
-                    (float) $products->sum(fn ($p) => $p->stock_quantity * (float) $p->purchase_price),
+                    (float) $products->sum(fn ($p) => $p->stock_quantity * (float) $costs[$p->id]),
                     (float) $products->sum(fn ($p) => $p->stock_quantity * (float) $p->price),
                 ],
             ),

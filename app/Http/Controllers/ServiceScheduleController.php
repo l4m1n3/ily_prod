@@ -6,12 +6,38 @@ use App\Models\ServiceSchedule;
 use App\Models\Service;
 use App\Models\Sale;
 use Illuminate\Http\Request;
+use Illuminate\Validation\Rule;
 
 class ServiceScheduleController extends Controller
 {
+    /** Une prestation sans boutique (créée avant leur séparation) reste accessible à tous. */
+    private function authorizeSchedule(ServiceSchedule $schedule): void
+    {
+        if ($schedule->branch_id !== null) {
+            $this->authorizeBranch($schedule->branch_id);
+        }
+    }
+
+    private function recentSales()
+    {
+        $user = auth()->user();
+
+        return Sale::with('client')
+            ->when($user->role !== 'admin', fn ($q) => $q->where('branch_id', $user->branch_id))
+            ->latest()->take(50)->get();
+    }
+
+    private function saleRule()
+    {
+        $user = auth()->user();
+        $rule = Rule::exists('sales', 'id');
+
+        return $user->role === 'admin' ? $rule : $rule->where('branch_id', $user->branch_id);
+    }
+
     public function index(Request $request)
     {
-        $query = ServiceSchedule::with(['service', 'sale'])
+        $query = ServiceSchedule::visibleTo($request->user())->with(['service', 'sale'])
             ->orderBy('scheduled_date', 'desc')
             ->orderBy('scheduled_time', 'asc');
 
@@ -35,11 +61,12 @@ class ServiceScheduleController extends Controller
 
         $schedules = $query->paginate(15)->withQueryString();
 
+        $visible = fn () => ServiceSchedule::visibleTo($request->user());
         $stats = [
-            'total'     => ServiceSchedule::count(),
-            'pending'   => ServiceSchedule::where('status', 'pending')->count(),
-            'confirmed' => ServiceSchedule::where('status', 'confirmed')->count(),
-            'today'     => ServiceSchedule::whereDate('scheduled_date', today())->count(),
+            'total'     => $visible()->count(),
+            'pending'   => $visible()->where('status', 'pending')->count(),
+            'confirmed' => $visible()->where('status', 'confirmed')->count(),
+            'today'     => $visible()->whereDate('scheduled_date', today())->count(),
         ];
 
         return view('schedules.index', compact('schedules', 'stats'));
@@ -50,7 +77,7 @@ class ServiceScheduleController extends Controller
         $services = Service::whereNot('name', 'Livraison')
             ->orderBy('name')
             ->get();
-        $sales= Sale::with('client')->latest()->take(50)->get();
+        $sales = $this->recentSales();
         return view('schedules.create', compact('services', 'sales'));
     }
 
@@ -58,7 +85,7 @@ class ServiceScheduleController extends Controller
     {
         $validated = $request->validate([
             'service_id'     => 'required|exists:services,id',
-            'sale_id'        => 'nullable|exists:sales,id',
+            'sale_id'        => ['nullable', $this->saleRule()],
             'client_name'    => 'nullable|string|max:255',
             'contact_number' => 'required|string|max:30',
             'address'        => 'required|string|max:1000',
@@ -76,24 +103,27 @@ class ServiceScheduleController extends Controller
 
     public function show(ServiceSchedule $serviceSchedule)
     {
+        $this->authorizeSchedule($serviceSchedule);
         $serviceSchedule->load(['service', 'sale']);
         return view('schedules.show', compact('serviceSchedule'));
     }
 
     public function edit(ServiceSchedule $serviceSchedule)
     {
+        $this->authorizeSchedule($serviceSchedule);
         $services = Service::whereNot('name', 'Livraison')
             ->orderBy('name')
             ->get();
-        $sales= Sale::with('client')->latest()->take(50)->get();
+        $sales = $this->recentSales();
         return view('schedules.edit', compact('serviceSchedule', 'services', 'sales'));
     }
 
     public function update(Request $request, ServiceSchedule $serviceSchedule)
     {
+        $this->authorizeSchedule($serviceSchedule);
         $validated = $request->validate([
             'service_id'     => 'required|exists:services,id',
-            'sale_id'        => 'nullable|exists:sales,id',
+            'sale_id'        => ['nullable', $this->saleRule()],
             'client_name'    => 'nullable|string|max:255',
             'contact_number' => 'required|string|max:30',
             'address'        => 'required|string|max:1000',
@@ -111,6 +141,7 @@ class ServiceScheduleController extends Controller
 
     public function destroy(ServiceSchedule $serviceSchedule)
     {
+        $this->authorizeSchedule($serviceSchedule);
         $serviceSchedule->delete();
         return redirect()->route('service-schedules.index')
             ->with('success', 'Prestation supprimée.');
@@ -118,6 +149,7 @@ class ServiceScheduleController extends Controller
 
     public function updateStatus(Request $request, ServiceSchedule $serviceSchedule)
     {
+        $this->authorizeSchedule($serviceSchedule);
         $request->validate([
             'status' => 'required|in:pending,confirmed,completed,cancelled',
         ]);
@@ -129,7 +161,7 @@ class ServiceScheduleController extends Controller
      public function print(Request $request)
     {
         $logo = base64_encode(file_get_contents(public_path('logo.jpeg')));
-        $query = ServiceSchedule::with(['service', 'sale'])
+        $query = ServiceSchedule::visibleTo($request->user())->with(['service', 'sale'])
             ->orderBy('scheduled_date', 'asc')
             ->orderBy('scheduled_time', 'asc');
 
@@ -148,6 +180,7 @@ class ServiceScheduleController extends Controller
 
     public function printSingle(ServiceSchedule $serviceSchedule)
     {
+        $this->authorizeSchedule($serviceSchedule);
         $logo = base64_encode(file_get_contents(public_path('logo.jpeg')));
         $serviceSchedule->load(['service', 'sale']);
 

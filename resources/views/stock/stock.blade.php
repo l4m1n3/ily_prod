@@ -7,7 +7,7 @@
 <style>
     :root { --violet: #6B46C1; --violet-light: #EEEDFE; --violet-hover: #5A3AA6; }
 
-    .stock-header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 24px; }
+    .stock-header { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; margin-bottom: 24px; }
     .kpi-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px; margin-bottom: 28px; }
     .kpi-card {
         background: #fff;
@@ -212,15 +212,58 @@
         <h4 class="fw-bold mb-0">Gestion du Stock</h4>
         <small class="text-muted">Inventaire en temps réel — {{ now()->format('d/m/Y') }}</small>
     </div>
-    <div class="d-flex gap-2">
+    <div class="d-flex flex-wrap gap-2">
         <a href="{{ route('stock.export') }}" class="btn-outline-violet">
             <i class="fas fa-file-excel"></i> Export Excel
         </a>
+        <button type="button" class="btn-outline-violet" data-bs-toggle="modal" data-bs-target="#modalPrix">
+            <i class="fas fa-file-upload"></i> Importer les prix d'achat
+        </button>
         <button class="btn-violet" data-bs-toggle="modal" data-bs-target="#modalEntree">
             <i class="fas fa-plus"></i> Nouvelle entrée
         </button>
     </div>
 </div>
+
+{{-- ── Résultat de l'import des prix d'achat ── --}}
+@if($import = session('price_import'))
+@php $fmt = fn ($v) => $v === null ? '—' : rtrim(rtrim(number_format($v, 2, ',', ' '), '0'), ','); @endphp
+<div class="panel" id="price-import-result">
+    <div class="panel-header">
+        <span class="panel-title"><i class="fas fa-file-upload me-2" style="color:var(--violet);"></i>Import des prix d'achat</span>
+        <span style="font-size:13px;color:#5a4a7a;">
+            <strong>{{ $import['count'] }}</strong> modifié(s) · {{ $import['unchanged'] }} inchangé(s) · {{ $import['skipped'] }} ligne(s) ignorée(s)
+        </span>
+    </div>
+    @if($import['ignored'])
+    <div style="padding:12px 20px;background:#FAEEDA;color:#854F0B;font-size:13px;max-height:200px;overflow-y:auto;">
+        <strong>Lignes ignorées</strong>
+        @foreach($import['ignored'] as $line)<div>{{ $line }}</div>@endforeach
+        @if($import['skipped'] > count($import['ignored']))<div>… et {{ $import['skipped'] - count($import['ignored']) }} autres</div>@endif
+    </div>
+    @endif
+    @if($import['changes'])
+    <div style="max-height:320px;overflow:auto;">
+        <table class="stock-table">
+            <thead><tr><th>Produit</th><th>Ancien prix</th><th>Nouveau prix</th><th></th></tr></thead>
+            <tbody>
+                @foreach($import['changes'] as $c)
+                <tr>
+                    <td>{{ $c['name'] }}</td>
+                    <td>{{ $fmt($c['old']) }}</td>
+                    <td><strong>{{ $fmt($c['new']) }} FCFA</strong></td>
+                    <td>@if($c['alert'])<span class="badge-status badge-low">{{ $c['new'] <= 0 ? 'Prix à zéro' : 'Supérieur au prix de vente' }}</span>@endif</td>
+                </tr>
+                @endforeach
+            </tbody>
+        </table>
+    </div>
+    @if($import['count'] > count($import['changes']))
+    <div style="padding:10px 20px;font-size:13px;color:#9e8fc0;">… et {{ $import['count'] - count($import['changes']) }} autres produits modifiés</div>
+    @endif
+    @endif
+</div>
+@endif
 
 {{-- ── KPIs ── --}}
 <div class="kpi-grid">
@@ -232,7 +275,7 @@
     <div class="kpi-card">
         <div class="kpi-label">Stock critique</div>
         <div class="kpi-value" style="color:#E24B4A;">{{ $criticalCount }}</div>
-        <div class="kpi-sub">produits sous seuil</div>
+        <div class="kpi-sub">au seuil ou en dessous</div>
     </div>
     <div class="kpi-card">
         <div class="kpi-label">Valeur stock</div>
@@ -251,7 +294,7 @@
             @endphp
             {{ $margeMoy !== null ? $margeMoy . '%' : '—' }}
         </div>
-        <div class="kpi-sub">sur {{ $margeProduits->count() }} produits achetés</div>
+        <div class="kpi-sub">sur {{ $margeProduits->count() }} produits avec prix d'achat</div>
     </div>
     <div class="kpi-card">
         <div class="kpi-label">Mouvements (30j)</div>
@@ -297,11 +340,11 @@
                     $pct = $product->alert_threshold > 0
                         ? min(100, round($product->stock_quantity / $product->alert_threshold * 100))
                         : 100;
-                    if ($product->stock_quantity === 0) {
+                    if ($product->stock_quantity <= 0) {
                         $statusKey = 'rupture'; $barColor = '#7F77DD';
                     } elseif ($product->stock_quantity < $product->alert_threshold * 0.5) {
                         $statusKey = 'critical'; $barColor = '#E24B4A';
-                    } elseif ($product->stock_quantity < $product->alert_threshold) {
+                    } elseif ($product->stock_quantity <= $product->alert_threshold) {
                         $statusKey = 'low'; $barColor = '#EF9F27';
                     } else {
                         $statusKey = 'ok'; $barColor = '#639922';
@@ -323,11 +366,10 @@
 
                     {{-- Prix achat --}}
                     <td>
-                        @if($product->last_purchase_price)
+                        @if($product->last_purchase_price !== null)
                             <span class="prix-achat">
                                 {{ number_format($product->last_purchase_price, 0, ',', ' ') }} FCFA
                             </span>
-                            <div style="font-size:11px;color:#b0a0d0;">dernier achat</div>
                         @else
                             <span style="color:#c0b0d8;font-size:13px;">—</span>
                         @endif
@@ -433,6 +475,41 @@
     @empty
     <div style="padding:30px;text-align:center;color:#b0a0d0;font-size:14px;">Aucun mouvement enregistré</div>
     @endforelse
+</div>
+
+{{-- ── Modal : Import des prix d'achat ── --}}
+<div class="modal fade" id="modalPrix" tabindex="-1">
+    <div class="modal-dialog modal-dialog-centered">
+        <div class="modal-content">
+            <div class="modal-header-violet d-flex align-items-center justify-content-between">
+                <h5 class="text-white fw-bold mb-0"><i class="fas fa-file-upload me-2"></i>Importer les prix d'achat</h5>
+                <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal"></button>
+            </div>
+            <form action="{{ route('stock.prices.import') }}" method="POST" enctype="multipart/form-data">
+                @csrf
+                <div class="modal-body p-4">
+                    <div class="mb-3">
+                        <label class="form-label-s">1. Télécharger la liste de vos produits</label>
+                        <a href="{{ route('stock.prices.template') }}" class="btn-outline-violet">
+                            <i class="fas fa-download"></i> Modèle Excel prérempli
+                        </a>
+                    </div>
+                    <div class="mb-3">
+                        <label class="form-label-s">2. Modifier la colonne « Prix achat » et enregistrer</label>
+                        <small class="text-muted">Une case vide laisse le prix du produit inchangé.</small>
+                    </div>
+                    <div>
+                        <label class="form-label-s" for="price-file">3. Envoyer le fichier</label>
+                        <input type="file" class="form-control-s" id="price-file" name="file" accept=".xlsx,.xls,.csv" required>
+                    </div>
+                </div>
+                <div class="modal-footer border-0 px-4 pb-4">
+                    <button type="button" class="btn btn-light rounded-3 px-4" data-bs-dismiss="modal">Annuler</button>
+                    <button type="submit" class="btn-violet px-4"><i class="fas fa-check me-1"></i> Mettre à jour les prix</button>
+                </div>
+            </form>
+        </div>
+    </div>
 </div>
 
 {{-- ── Modal : Nouvelle entrée de stock ── --}}

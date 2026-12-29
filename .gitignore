@@ -23,3 +23,14 @@ _ide_helper.php
 Homestead.json
 Homestead.yaml
 Thumbs.db
+
+# Archives locales
+stock.zip
+
+# Fichiers générés par Laravel (exports Excel, vues compilées, sessions, logs)
+/storage/framework/cache/*
+/storage/framework/sessions/*
+/storage/framework/testing/*
+/storage/framework/views/*
+/storage/logs/*
+/storage/app/public/*

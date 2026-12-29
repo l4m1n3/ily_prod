@@ -229,6 +229,8 @@ class InvoiceController extends Controller
     }
     public function pdf(Invoice $invoice)
     {
+        $this->authorizeBranch($invoice->branch_id);
+
         $invoice->load([
             'sale.saleItems.product',
             'sale.saleServices.service',

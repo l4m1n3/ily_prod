@@ -318,8 +318,8 @@
         <div class="cards-grid" id="prod-grid">
             <?php $__empty_1 = true; $__currentLoopData = $products; $__env->addLoop($__currentLoopData); foreach($__currentLoopData as $product): $__env->incrementLoopIndices(); $loop = $__env->getLastLoop(); $__empty_1 = false; ?>
             <?php
-                if ($product->stock_quantity === 0) { $sk = 'critical'; $si = '💀'; }
-                elseif ($product->stock_quantity < ($product->alert_threshold ?? 10)) { $sk = 'low'; $si = '⚠️'; }
+                if ($product->stock_quantity <= 0) { $sk = 'critical'; $si = '💀'; }
+                elseif ($product->stock_quantity <= ($product->alert_threshold ?? 10)) { $sk = 'low'; $si = '⚠️'; }
                 else { $sk = 'ok'; $si = '✅'; }
                 $icons = ['ok'=>'📦','low'=>'📦','critical'=>'📦'];
                 $emojis = [1=>'🌸',2=>'🪴',3=>'🎁',4=>'🏺',5=>'🌺'];
@@ -383,8 +383,8 @@
                 <tbody>
                     <?php $__currentLoopData = $products; $__env->addLoop($__currentLoopData); foreach($__currentLoopData as $product): $__env->incrementLoopIndices(); $loop = $__env->getLastLoop(); ?>
                     <?php
-                        if ($product->stock_quantity === 0) { $sk = 'critical'; $sl = 'Rupture'; }
-                        elseif ($product->stock_quantity < ($product->alert_threshold ?? 10)) { $sk = 'low'; $sl = 'Bas'; }
+                        if ($product->stock_quantity <= 0) { $sk = 'critical'; $sl = 'Rupture'; }
+                        elseif ($product->stock_quantity <= ($product->alert_threshold ?? 10)) { $sk = 'low'; $sl = 'Bas'; }
                         else { $sk = 'ok'; $sl = 'OK'; }
                     ?>
                     <tr data-name="<?php echo e(strtolower($product->name)); ?>"

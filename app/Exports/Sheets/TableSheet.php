@@ -4,17 +4,21 @@ namespace App\Exports\Sheets;
 
 use Maatwebsite\Excel\Concerns\FromArray;
 use Maatwebsite\Excel\Concerns\ShouldAutoSize;
+use Maatwebsite\Excel\Concerns\WithCustomValueBinder;
 use Maatwebsite\Excel\Concerns\WithHeadings;
 use Maatwebsite\Excel\Concerns\WithStrictNullComparison;
 use Maatwebsite\Excel\Concerns\WithStyles;
 use Maatwebsite\Excel\Concerns\WithTitle;
+use PhpOffice\PhpSpreadsheet\Cell\Cell;
+use PhpOffice\PhpSpreadsheet\Cell\DataType;
+use PhpOffice\PhpSpreadsheet\Cell\DefaultValueBinder;
 use PhpOffice\PhpSpreadsheet\Worksheet\Worksheet;
 
 /**
  * Feuille Excel générique : en-tête stylé, colonnes auto-dimensionnées,
  * ligne de total optionnelle (mise en gras).
  */
-class TableSheet implements FromArray, WithHeadings, WithTitle, ShouldAutoSize, WithStyles, WithStrictNullComparison
+class TableSheet extends DefaultValueBinder implements FromArray, WithCustomValueBinder, WithHeadings, WithTitle, ShouldAutoSize, WithStyles, WithStrictNullComparison
 {
     /**
      * @param  list<string>        $headings
@@ -27,6 +31,21 @@ class TableSheet implements FromArray, WithHeadings, WithTitle, ShouldAutoSize, 
         private array $rows,
         private ?array $totalRow = null,
     ) {}
+
+    /**
+     * Un texte saisi par un utilisateur (motif, nom…) qui commence par « = » reste
+     * du texte : sinon Excel l'exécute comme formule, ou l'export échoue.
+     */
+    public function bindValue(Cell $cell, mixed $value): bool
+    {
+        if (is_string($value) && str_starts_with($value, '=')) {
+            $cell->setValueExplicit($value, DataType::TYPE_STRING);
+
+            return true;
+        }
+
+        return parent::bindValue($cell, $value);
+    }
 
     public function title(): string
     {

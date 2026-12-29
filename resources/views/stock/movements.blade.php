@@ -185,6 +185,9 @@
         <a href="{{ route('stock.index') }}" class="btn-outline-violet">
             <i class="fas fa-arrow-left"></i> Retour au stock
         </a>
+        <button type="button" class="btn-outline-violet" data-bs-toggle="modal" data-bs-target="#modalExport">
+            <i class="fas fa-file-excel"></i> Export Excel
+        </button>
         <button class="btn-violet" data-bs-toggle="modal" data-bs-target="#modalEntree">
             <i class="fas fa-plus"></i> Nouveau mouvement
         </button>
@@ -327,6 +330,44 @@
         </div>
     </div>
     @endif
+</div>
+
+{{-- ── Modal : Export Excel ── --}}
+<div class="modal fade" id="modalExport" tabindex="-1">
+    <div class="modal-dialog modal-dialog-centered">
+        <div class="modal-content" style="border-radius:16px;border:none;">
+            <div style="background:linear-gradient(135deg,#6B46C1,#9F7AEA);border-radius:16px 16px 0 0;padding:16px 20px;"
+                 class="d-flex align-items-center justify-content-between">
+                <h5 class="text-white fw-bold mb-0">
+                    <i class="fas fa-file-excel me-2"></i>Export des mouvements
+                </h5>
+                <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal"></button>
+            </div>
+            <form action="{{ route('stock.movements.export') }}" method="GET">
+                <div class="modal-body p-4">
+                    <p style="font-size:13px;color:#5a4a7a;">
+                        Le fichier contient les mouvements de la période et les totaux par produit.
+                    </p>
+                    <div class="d-flex gap-3">
+                        <div class="flex-fill">
+                            <label class="form-label" for="mvt-exp-start" style="font-size:12px;font-weight:600;">Du</label>
+                            <input type="date" name="start" id="mvt-exp-start" class="form-control" value="{{ now()->startOfMonth()->toDateString() }}" required>
+                        </div>
+                        <div class="flex-fill">
+                            <label class="form-label" for="mvt-exp-end" style="font-size:12px;font-weight:600;">Au</label>
+                            <input type="date" name="end" id="mvt-exp-end" class="form-control" value="{{ now()->toDateString() }}" required>
+                        </div>
+                    </div>
+                </div>
+                <div class="modal-footer border-0 px-4 pb-4">
+                    <button type="button" class="btn btn-light rounded-3 px-4" data-bs-dismiss="modal">Annuler</button>
+                    <button type="submit" class="btn-violet px-4">
+                        <i class="fas fa-download me-1"></i> Télécharger
+                    </button>
+                </div>
+            </form>
+        </div>
+    </div>
 </div>
 
 {{-- ── Modal : Nouveau mouvement ── --}}

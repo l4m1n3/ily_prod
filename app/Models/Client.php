@@ -80,6 +80,41 @@ class Client extends Model
         }
     }
 
+    // ─── Téléphone ────────────────────────────────────────────────
+    /** Chiffres significatifs : « +227 90 11 22 33 », « 0022790112233 » et « 90112233 » sont un même numéro. */
+    public static function phoneKey(?string $phone): string
+    {
+        $digits = preg_replace('/\D/', '', (string) $phone);
+        $digits = preg_replace('/^00/', '', $digits);
+
+        return strlen($digits) === 11 && str_starts_with($digits, '227') ? substr($digits, 3) : $digits;
+    }
+
+    /** 8 à 15 chiffres, avec éventuellement « + », espaces, points, tirets ou parenthèses. */
+    public static function isValidPhone(?string $phone): bool
+    {
+        $count = strlen(preg_replace('/\D/', '', (string) $phone));
+
+        return $count >= 8 && $count <= 15 && preg_match('/^\+?[\d\s().\-\/]+$/', trim((string) $phone)) === 1;
+    }
+
+    /** Fiche déjà enregistrée avec ce numéro : celle du même nom en priorité, sinon la plus ancienne. */
+    public static function findByPhone(string $phone, ?string $name = null): ?self
+    {
+        $key = self::phoneKey($phone);
+        if (strlen($key) < 8) {
+            return null;
+        }
+
+        $matches = self::where('phone', 'like', '%' . implode('%', str_split($key)) . '%')
+            ->orderBy('id')->get()
+            ->filter(fn (self $c) => self::phoneKey($c->phone) === $key);
+
+        $lower = mb_strtolower(trim((string) $name));
+
+        return $matches->first(fn (self $c) => mb_strtolower(trim($c->name)) === $lower) ?? $matches->first();
+    }
+
     // ─── Accesseurs ───────────────────────────────────────────────
     public function getTierBadgeAttribute(): string
     {

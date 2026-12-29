@@ -38,6 +38,24 @@ class Confection extends Model
         return $this->making_price + $productsTotal;
     }
 
+    /** Forme attendue par le catalogue du point de vente (JavaScript). */
+    public function toPosItem(): array
+    {
+        return [
+            'id'          => 'c' . $this->id,
+            'name'        => $this->name,
+            'type'        => 'confection',
+            'price'       => (float) $this->total_price,
+            'stock'       => (int) $this->stock_quantity + $this->makeableFromComponents(),
+            'ready'       => (int) $this->stock_quantity,
+            'dbId'        => $this->id,
+            'composition' => $this->products->map(fn ($p) => [
+                'name' => $p->name,
+                'qty'  => $p->pivot->quantity,
+            ])->toArray(),
+        ];
+    }
+
     public function productions()
     {
         return $this->hasMany(ConfectionProduction::class);

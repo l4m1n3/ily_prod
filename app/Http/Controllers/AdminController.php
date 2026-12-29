@@ -840,6 +840,8 @@ public function updateScheduleStatus(Request $request, ServiceSchedule $schedule
 
     public function cancelInvoice(Request $request, Invoice $invoice, \App\Services\InvoiceCancellation $cancellation)
     {
+        $this->authorizeBranch($invoice->branch_id);
+
         $data = $request->validate([
             'reason'  => 'required|string|min:5|max:500',
             'restock' => 'nullable|boolean',
